@@ -19,7 +19,7 @@ final class ReportTest extends TestCase
     #[\Override]
     protected function setUp(): void
     {
-        $this->dir = \sys_get_temp_dir() . '/delta-report-test-' . \bin2hex(\random_bytes(4));
+        $this->dir = \sys_get_temp_dir() . '/ecosystem-diff-report-test-' . \bin2hex(\random_bytes(4));
         \mkdir($this->dir);
     }
 
@@ -58,6 +58,53 @@ final class ReportTest extends TestCase
             ['❌ head-lost', '💥 not-run', '💥 both-lost', '💥 base-lost', '✅ fine'],
             \array_map(static fn(string $row): string => \explode(' | ', $row)[0], \array_slice($this->tableRows($report), 0, 5)),
         );
+    }
+
+    #[Test]
+    public function the_versions_line_names_psalm_and_the_packages_that_moved(): void
+    {
+        $this->versions('one', 'base', ['vimeo/psalm' => '7.58.0', 'acme/stubs' => 'v6.9.12', 'acme/same' => '1.0.0', 'acme/gone' => '3.1.0']);
+        $this->versions('one', 'head', ['vimeo/psalm' => '7.58.0', 'acme/stubs' => '7.2.0', 'acme/same' => '1.0.0']);
+        // The same move in a second project is not repeated.
+        $this->versions('two', 'base', ['vimeo/psalm' => '7.58.0', 'acme/stubs' => '6.9.12']);
+        $this->versions('two', 'head', ['vimeo/psalm' => '7.58.0', 'acme/stubs' => '7.2.0']);
+        // The head never got to the analysis: nothing is known about its packages.
+        $this->versions('three', 'base', ['vimeo/psalm' => '7.58.0', 'acme/other' => '1.0.0']);
+
+        $this->assertStringContainsString(
+            "\n\nPsalm 7.58.0 · acme/gone 3.1.0 → none · acme/stubs 6.9.12 → 7.2.0\n\n| App |",
+            $this->render(['one', 'two', 'three']),
+        );
+    }
+
+    #[Test]
+    public function many_moved_packages_are_capped_and_hostile_names_dropped(): void
+    {
+        $base = ['vimeo/psalm' => '7.58.0', 'acme/<img src=x>' => '1.0.0', 'acme/text' => 'see [this](https://example.com)'];
+        $head = ['vimeo/psalm' => '7.58.0', 'acme/list' => ['1.0.0']];
+        foreach (\range(1, 8) as $n) {
+            $base["acme/p{$n}"] = '1.0.0';
+            $head["acme/p{$n}"] = '2.0.0';
+        }
+
+        $this->versions('app', 'base', $base);
+        $this->versions('app', 'head', $head);
+
+        $report = $this->render(['app']);
+
+        $this->assertStringContainsString("acme/p5 1.0.0 → 2.0.0 · and 3 more\n", $report);
+        $this->assertStringNotContainsString('<img', $report);
+        $this->assertStringNotContainsString('example.com', $report);
+        $this->assertStringNotContainsString('acme/list', $report);
+    }
+
+    #[Test]
+    public function results_without_versions_have_no_versions_line(): void
+    {
+        $this->side('app', 'base', issues: true, perf: [10.0, 80.0, 100.0]);
+        $this->side('app', 'head', issues: true, perf: [10.0, 80.0, 100.0]);
+
+        $this->assertStringContainsString("Performance: unchanged\n\n| App |", $this->render(['app']));
     }
 
     #[Test]
@@ -407,6 +454,14 @@ final class ReportTest extends TestCase
             $stderr = \is_string($crash) ? $crash : "boom\n";
             \file_put_contents($prefix . 'crash.log', "=== x ===\n--- stderr ---\n{$stderr}--- stdout ---\n");
         }
+    }
+
+    /** @param array<string, mixed> $versions */
+    private function versions(string $app, string $side, array $versions): void
+    {
+        $this->side($app, $side);
+        $label = $side === 'base' ? 'base-aaaa' : 'pr-bbbb';
+        \file_put_contents("{$this->dir}/{$app}/{$app}-{$label}--versions.json", \json_encode($versions, \JSON_THROW_ON_ERROR));
     }
 
     /**

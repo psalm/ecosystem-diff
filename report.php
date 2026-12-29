@@ -12,6 +12,8 @@ declare(strict_types=1);
  *   * a heading, "<icon> Types: <increased|decreased|unchanged> · Taint: +N −M ·
  *     Performance: <regressed|improved|unchanged>" (the Taint part only when taint
  *     issues moved, plus a Dead code part when that column is shown and moved)
+ *   * the version of Psalm and the installed packages whose version differs between base
+ *     and head, when the raw results have versions.json
  *   * one table row per selected app (crashed or not run apps included): wall time,
  *     peak memory, head issue count with +added/−removed/changed badges, weighted
  *     type issues, taint issues, dead-code issues (only when a run reported any),
@@ -28,6 +30,7 @@ declare(strict_types=1);
  * File layout (written by run-app.sh):
  *   <output_dir>/<app>/<app>-<label>--issues.json
  *   <output_dir>/<app>/<app>-<label>--perf.json   (wall_seconds, type_coverage_pct, peak_rss_mb, ...)
+ *   <output_dir>/<app>/<app>-<label>--versions.json (package => version, without the plugin)
  *   <output_dir>/<app>/<app>-<label>--crash.log   (only when the side crashed)
  *   <output_dir>/<app>/<app>--setup.log           (stage markers + clone/Composer output)
  *   <output_dir>/<app>/<app>--job.json            (CI only: job outcome, timeout, end time)
@@ -44,7 +47,7 @@ declare(strict_types=1);
  *   php report.php <output_dir> <base_label> <head_label> \
  *       --apps=monica,pixelfed,coolify \
  *       [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] \
- *       [--details] [--selection='default + octane'] [--flags='--find-dead-code'] \
+ *       [--details] [--fail-on-difference] [--selection='default + octane'] [--flags='--find-dead-code'] \
  *       [--run-url=https://github.com/<owner>/<repo>/actions/runs/<id>]
  *
  * --details prints the changed, added and removed entries and crash text. They
@@ -53,12 +56,13 @@ declare(strict_types=1);
  *
  * --selection is the resolved /ecosystem-diff selector label (select.php),
  * printed under the heading with the app count. --flags is the run-wide
- * `psalm-laravel analyze` flags both sides ran with, printed below it.
+ * Psalm flags both sides ran with, printed below it.
  *
  * The footer labels base "(merge-base)" unless --explicit-base says it was chosen by hand.
  * --run-url adds the workflow run link to the footer.
  *
- * Exit codes: 0 = report produced, 2 = usage error.
+ * Exit codes: 0 = report produced, 2 = usage error, 3 = with --fail-on-difference: an issue was
+ * added, removed or changed, or a project was not compared.
  */
 
 // Psalm issues.json carry full code snippets, so a large app's report decodes
@@ -106,7 +110,7 @@ foreach (array_slice($argv, 1) as $arg) {
 
 $fail = static function (string $message): never {
     fwrite(STDERR, "Error: {$message}\n");
-    fwrite(STDERR, "Usage: php report.php <output_dir> <base_label> <head_label> --apps=a,b,c [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] [--details] [--selection=label] [--flags='--find-dead-code'] [--run-url=url]\n");
+    fwrite(STDERR, "Usage: php report.php <output_dir> <base_label> <head_label> --apps=a,b,c [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] [--details] [--fail-on-difference] [--selection=label] [--flags='--find-dead-code'] [--run-url=url]\n");
     exit(2);
 };
 
@@ -147,6 +151,9 @@ const DETAILS_BUDGET = 40_000;
 // A report over this many bytes is cut short: GitHub caps a comment at 65,536
 // characters and the workflow appends a hint after it.
 const REPORT_MAX_BYTES = 60_000;
+
+// More moved packages than this on the versions line become "and N more".
+const MOVED_PACKAGES_CAP = 5;
 
 // Wall time on shared CI runners is noisy (process scheduling, IO): identical
 // runs vary by a second or two, so a raw Δ is mostly jitter, not PR impact. A
@@ -348,6 +355,52 @@ $stopReason = static function (string $app) use ($outputDir, $loadJson): array {
     };
 
     return [$note, $note === null ? null : $last];
+};
+
+/**
+ * "Psalm 7.58.0 · php-stubs/wordpress-stubs 6.9.12 → 7.2.0": the version of Psalm, then every package whose version
+ * differs between base and head in some app. "" when no app has the data.
+ *
+ * @param list<string> $apps
+ */
+$versionsLine = static function (array $apps) use ($sideFile, $loadJson, $baseLabel, $headLabel): string {
+    // Written by the job that ran PR code: only what looks like a package and a version gets into the report.
+    $load = static fn(string $path): array => array_filter(
+        $loadJson($path) ?? [],
+        static fn(mixed $version, int|string $package): bool => is_string($version)
+            && preg_match('~^[a-z0-9][a-z0-9_.-]{0,60}/[a-z0-9][a-z0-9_.-]{0,60}$~D', (string) $package) === 1
+            && preg_match('~^\w[\w.+/-]{0,60}$~D', $version) === 1,
+        ARRAY_FILTER_USE_BOTH,
+    );
+    $psalm = [];
+    $moved = [];
+    foreach ($apps as $app) {
+        $base = $load($sideFile($app, $baseLabel, 'versions.json'));
+        $head = $load($sideFile($app, $headLabel, 'versions.json'));
+        foreach ([$base, $head] as $side) {
+            if (isset($side['vimeo/psalm'])) {
+                $psalm["Psalm {$side['vimeo/psalm']}"] = true;
+            }
+        }
+
+        // A side that never got to the analysis has no data, which does not mean that it has no packages.
+        foreach ($base === [] || $head === [] ? [] : array_keys($base + $head) as $package) {
+            // Composer keeps the "v" of a tag.
+            $from = preg_replace('/^v(?=\d)/', '', $base[$package] ?? 'none');
+            $to = preg_replace('/^v(?=\d)/', '', $head[$package] ?? 'none');
+            if ($from !== $to && $package !== 'vimeo/psalm') {
+                $moved["{$package} {$from} → {$to}"] = true;
+            }
+        }
+    }
+
+    ksort($moved);
+    $parts = [...array_keys($psalm), ...array_slice(array_keys($moved), 0, MOVED_PACKAGES_CAP)];
+    if (count($moved) > MOVED_PACKAGES_CAP) {
+        $parts[] = sprintf('and %d more', count($moved) - MOVED_PACKAGES_CAP);
+    }
+
+    return implode(' · ', $parts);
 };
 
 /**
@@ -1283,6 +1336,11 @@ if ($flags !== '') {
     $out .= sprintf("Flags (both sides): `%s`\n\n", $flags);
 }
 
+$versions = $versionsLine($apps);
+if ($versions !== '') {
+    $out .= "{$versions}\n\n";
+}
+
 $header = ['App', 'Wall (s)', 'Memory (MB)', 'Issues', 'Weighted (types)', 'Taint', ...($deadCode ? ['Dead code'] : []), 'Coverage (%)'];
 $out .= '| ' . implode(' | ', $header) . " |\n|:--" . str_repeat('|--:', count($header) - 1) . "|\n";
 foreach ($projects as $p) {
@@ -1333,4 +1391,7 @@ if ($omitted > 0) {
 }
 
 echo $out . $blocks . $footer;
-exit(0);
+
+$different = array_filter($projects, static fn(array $p): bool => $p['row'] === null
+    || $p['row']['added'] > 0 || $p['row']['removed'] > 0 || $p['row']['changed'] !== []);
+exit(isset($options['fail-on-difference']) && $different !== [] ? 3 : 0);

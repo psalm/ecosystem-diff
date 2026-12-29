@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Run a command with this process's stdio, environment and cwd, then write the
  * peak RSS of its largest process (MB, one decimal) to <rss-file>.
  *
- * The chain is psalm-laravel analyze, then psalm, then Psalm's restart into a
+ * The chain is a command of the plugin, then psalm, then Psalm's restart into a
  * child with different ini settings (XdebugHandler proc_open + proc_close), then
  * amphp ForkContext workers (pcntl_fork + pcntl_waitpid). getrusage(RUSAGE_CHILDREN)
  * covers every level only because each parent waits for its child before exiting.
