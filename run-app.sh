@@ -232,7 +232,7 @@ HEAD_SIG=$(plugin_dep_sig "$PLUGIN_HEAD")
 # What the installed vendor was solved against. A cached install is reused only when it provably matches:
 # a vendor of another plugin line loads the wrong Psalm and fatals at class load.
 SIG_FILE="$INSTALL/.plugin-dep-sig"
-want_sig="$BASE_SIG:$PSALM_PIN"
+want_sig="$BASE_SIG:$PSALM_PIN:$PLUGIN_VERSION"
 # In the shared root the plugin's own dependencies (e.g. stubs) are what a head with other constraints
 # changes. Both sides get the newest versions they allow, so base is solved anew together with such a head,
 # and again on another day: next to a fresh head an old base would show every release since then.
@@ -334,10 +334,11 @@ run_side() {
     if [[ "$relink" == composer ]]; then
         stage "relinking $label with Composer"
         configure_plugin_repo "$root" "$plugin_dir"
-        # In a project only the plugin moves, and of the rest what its new constraints force to move.
-        local only=("$PLUGIN" --with-all-dependencies --minimal-changes)
-        [[ "$COMPOSER" == true ]] || only=()
-        (cd "$root" && logged composer update ${only[@]+"${only[@]}"} "${COMPOSER_FLAGS[@]}") \
+        # A project keeps the versions of the base unless the head forces a change. Naming the plugin would be
+        # stricter: Composer then refuses to move a package that the project itself requires.
+        local keep=(--minimal-changes)
+        [[ "$COMPOSER" == true ]] || keep=()
+        (cd "$root" && logged composer update ${keep[@]+"${keep[@]}"} "${COMPOSER_FLAGS[@]}") \
             || { echo "[$APP/$label] composer relink failed" >&2; rm -rf "$work"; return 0; }
     fi
     fast_copy "$plugin_dir" "$work/plugin"
