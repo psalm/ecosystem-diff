@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Build a base-vs-head issue-delta report (markdown) in the layout of vimeo/psalm's
  * perf report, from per-app Psalm JSON.
  *
- * Reads issues.json + perf.json files produced by delta-app.sh out of an
+ * Reads issues.json + perf.json files produced by run-app.sh out of an
  * OUTPUT_DIR, matches base/head pairs per app, and prints:
  *
  *   * a heading, "<icon> Types: <increased|decreased|unchanged> · Taint: +N −M ·
@@ -25,7 +25,7 @@ declare(strict_types=1);
  * Icons: ✅ both sides produced a report, ❌ head has none while base does (the PR
  * crashed), 💥 not comparable (base crashed, both crashed, or not run).
  *
- * File layout (written by delta-app.sh):
+ * File layout (written by run-app.sh):
  *   <output_dir>/<app>/<app>-<label>--issues.json
  *   <output_dir>/<app>/<app>-<label>--perf.json   (wall_seconds, type_coverage_pct, peak_rss_mb, ...)
  *   <output_dir>/<app>/<app>-<label>--crash.log   (only when the side crashed)
@@ -41,7 +41,7 @@ declare(strict_types=1);
  * message are paired as "changed" and leave the +/- totals.
  *
  * Usage:
- *   php delta-report.php <output_dir> <base_label> <head_label> \
+ *   php report.php <output_dir> <base_label> <head_label> \
  *       --apps=monica,pixelfed,coolify \
  *       [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] \
  *       [--details] [--selection='default + octane'] [--flags='--find-dead-code'] \
@@ -51,7 +51,7 @@ declare(strict_types=1);
  * carry file paths and issue messages, so they are OFF by default (safe for a
  * private app). The type table and all figures appear either way.
  *
- * --selection is the resolved /psalm-delta selector label (bin/ci/delta-select-apps.php),
+ * --selection is the resolved /ecosystem-diff selector label (select.php),
  * printed under the heading with the app count. --flags is the run-wide
  * `psalm-laravel analyze` flags both sides ran with, printed below it.
  *
@@ -106,7 +106,7 @@ foreach (array_slice($argv, 1) as $arg) {
 
 $fail = static function (string $message): never {
     fwrite(STDERR, "Error: {$message}\n");
-    fwrite(STDERR, "Usage: php delta-report.php <output_dir> <base_label> <head_label> --apps=a,b,c [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] [--details] [--selection=label] [--flags='--find-dead-code'] [--run-url=url]\n");
+    fwrite(STDERR, "Usage: php report.php <output_dir> <base_label> <head_label> --apps=a,b,c [--base-ref=] [--head-ref=] [--base-sha=] [--head-sha=] [--explicit-base] [--details] [--selection=label] [--flags='--find-dead-code'] [--run-url=url]\n");
     exit(2);
 };
 
@@ -234,7 +234,7 @@ $loadJson = static function (string $path): ?array {
  * Why each side crashed (side => excerpt); a side without a crash log is absent
  * (never reached analysis, or did not run).
  *
- * delta-app.sh writes "<app>-<label>-<marker>--crash.log" as:
+ * run-app.sh writes "<app>-<label>-<marker>--crash.log" as:
  *   === <app>/<label> exit N after Ms ===
  *   --- stderr ---
  *   <PHP deprecations, ignored>

@@ -2,17 +2,17 @@
 
 declare(strict_types=1);
 
-namespace Tests\Psalm\LaravelPlugin\Unit\Ci;
+namespace Psalm\EcosystemDiff\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Pins the parts of `bin/ci/delta-report.php` a PR reader acts on: which icon an app gets, when a badge turns red or
+ * Pins the parts of `report.php` a PR reader acts on: which icon an app gets, when a badge turns red or
  * green, and that the Total row ignores apps that were not compared on both sides.
  */
-final class DeltaReportTest extends TestCase
+final class ReportTest extends TestCase
 {
     private string $dir;
 
@@ -426,7 +426,7 @@ final class DeltaReportTest extends TestCase
         $process = \proc_open(
             [
                 \PHP_BINARY,
-                \dirname(__DIR__, 3) . '/bin/ci/delta-report.php',
+                \dirname(__DIR__) . '/report.php',
                 $this->dir,
                 'base-aaaa',
                 'pr-bbbb',
