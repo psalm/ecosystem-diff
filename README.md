@@ -13,7 +13,7 @@ Four files. [psalm-plugin-wordpress](https://github.com/psalm/psalm-plugin-wordp
 | `tests/ecosystem/apps.yml` | The projects, see below |
 | `tests/ecosystem/psalm.xml` | A normal Psalm config that loads the plugin. It is copied into the root of every project |
 | `tests/ecosystem/run` | The local command. Copy it unchanged |
-| `.github/workflows/ecosystem-diff.yml` | The triggers and the commit of this repository. Without `pull_request` it runs only on request |
+| `.github/workflows/ecosystem-diff.yml` | The triggers and the commit of this repository. Its `paths` must name the directories with the code of your plugin. Without `pull_request` it runs only on request |
 
 The list and `psalm.xml` are read from the default branch. So the automatic run of the pull request that adds them fails, and every open pull request works afterwards without a rebase.
 
@@ -24,14 +24,25 @@ base_branch: main       # local runs compare with the merge base of this branch
 php: "8.4"              # a field of an app can stand here as the default of all apps
 composer: false
 
+# These three are optional.
+groups:
+  default: Runs every time
+  taint: Projects with many sources and sinks
+flags:
+  "--find-dead-code": Report unused code
+paths:                  # `*` also matches `/`
+  "stubs/taint/*": taint --find-dead-code
+
 apps:
   - name: demo          # [a-z0-9_-], used in the comment
     repo: https://github.com/acme/demo
     ref: "2057831c670e25acfd093d3bf07ed4646f0f37fd" # a full commit SHA
+    groups: [default, taint]
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
+| `php` | | PHP version of the CI job. Local runs use the installed one |
 | `composer` | `true` | `false`: the project is only downloaded. Psalm and the plugin are installed once, beside it |
 | `dirs` | | Directories and `.php` files to analyse instead of those in `psalm.xml`. `*` is allowed |
 | `command` | `vendor/bin/psalm` | For a plugin that starts Psalm with its own command |
@@ -67,11 +78,11 @@ Unknown fields are ignored, so an app can have a `why`.
 | `tests/ecosystem/run --apps "hooks acf" <branch>` | The same selection as in a comment |
 | `tests/ecosystem/run --self-check <ref>` | One commit as both sides. Exit code 0 without a difference, 3 with a difference or with a project that has no result |
 
-It needs git, PHP, Composer and [yq](https://github.com/mikefarah/yq) 4, and measures committed changes only. Results are reused for the same commits, so delete the directory that it prints after a change of `tests/ecosystem`.
+It needs git, PHP, Composer and [yq](https://github.com/mikefarah/yq) 4, and measures committed changes only. Results are reused until the commits, the project list, Psalm or the tool change.
 
 ## Read the result
 
-- ❌ the head has no result and the base has one: the pull request breaks this project. 💥 the two sides cannot be compared.
+- ❌ the head has no result and the base has one: the pull request breaks this project, or the head ran out of time. 💥 the two sides cannot be compared.
 - The line above the table has the version of Psalm, and each dependency whose version differs between base and head. A pull request that widens a constraint can change issues only through that dependency.
 - *Changed* is the same type of issue at the same place with another message.
 - More issues are not worse by themselves. Read samples of each type that grew.
@@ -101,7 +112,7 @@ To try a change of this repository: `ECOSYSTEM_DIFF_DIR=<checkout> tests/ecosyst
 ## Known limits
 
 - Several threads can give different issues for the same code. Run `--self-check` before you use more than one, and after you add a project.
-- In a project with `composer: true` the head keeps the dependency versions of the base while its constraints allow them. With `composer: false` both sides get the newest versions that they allow.
+- In a project with `composer: true` the head keeps the dependency versions of the base, except those that its constraints force to move. With `composer: false` both sides get the newest versions that they allow.
 - Local runs at the same time need different cache directories: set `XDG_CACHE_HOME`.
 - `MissingPureAnnotation` depends on the order of parallel work and is not compared.
 - A comment holds at most 10 entries per list, and fewer in a large report. The job summary has the same text, the artifacts of the run have all issues.

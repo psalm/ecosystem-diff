@@ -34,7 +34,7 @@ comment=$(mktemp)
     } | { iconv -f UTF-8 -t UTF-8 -c || true; } | sed "s/@/@${ZWSP}/g"
     cat <<'FOOTER'
 
-<sub>Informational only — never fails the PR. Pick apps with `/ecosystem-diff <group|app> ...`, add `--find-dead-code`-style flags (`/ecosystem-diff help` lists both). Reproduce locally: `tests/ecosystem/run --apps "<group|app|--flag> ..." <pr-branch>`.</sub>
+<sub>Informational only — never fails the PR. Pick apps and flags with `/ecosystem-diff <group|app|--flag> ...` (`/ecosystem-diff help` lists them). Reproduce locally: `tests/ecosystem/run --apps "<group|app|--flag> ..." <pr-branch>`.</sub>
 FOOTER
 } > "$comment"
 cat "$comment" >> "$1"
