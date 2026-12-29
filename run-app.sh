@@ -285,6 +285,14 @@ check_plugin() { # <project> <plugin copy of this side>
     ' "$2")
 }
 
+# Psalm prints a shorter output without the type coverage when it finds one of these (CliUtils::runningUnderAiAgent()).
+NO_AGENT=()
+for marker in CLAUDECODE CLAUDE_CODE CURSOR_AGENT CURSOR_TRACE_ID GEMINI_CLI CODEX_SANDBOX CODEX_THREAD_ID \
+    AUGMENT_AGENT CLINE_ACTIVE OPENCODE_CLIENT OPENCODE AMP_CURRENT_THREAD_ID TRAE_AI_SHELL_ID COPILOT_CLI \
+    ANTIGRAVITY_AGENT PI_CODING_AGENT REPL_ID AI_AGENT AGENT; do
+    NO_AGENT+=(-u "$marker")
+done
+
 run_side() {
     local label="$1" plugin_dir="$2" relink="$3"
     local prefix="$OUT/$APP/$APP-$label"
@@ -341,7 +349,7 @@ run_side() {
     # the state of base into head.
     check_plugin "$work/app" "$work/plugin" 2>"$err_txt" && (
         cd "$work/app"
-        TMPDIR="$side_tmp" php "$TOOL/measure.php" "$rss_txt" php \
+        env "${NO_AGENT[@]}" TMPDIR="$side_tmp" php "$TOOL/measure.php" "$rss_txt" php \
             "${PSALM[@]}" -c psalm.xml \
             --no-cache --no-diff --no-progress --no-suggestions --monochrome \
             ${FLAGS_EXTRA[@]+"${FLAGS_EXTRA[@]}"} \
