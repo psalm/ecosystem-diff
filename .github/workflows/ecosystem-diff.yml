@@ -307,16 +307,27 @@ jobs:
           mkdir -p out && find out ! -type f ! -type d -delete
           bash tool/comment.sh "$GITHUB_STEP_SUMMARY" > comment.md
 
-      # The token of a fork PR and of Dependabot cannot write. Their report is the job summary above, and
-      # `/ecosystem-diff` by a maintainer posts one as a comment.
+      # The token of a fork PR cannot write, and by default neither can that of Dependabot. Their report is the job
+      # summary above, and `/ecosystem-diff` by a maintainer posts one as a comment.
       - name: Post the sticky comment
+        id: post
         if: >-
           github.event_name != 'pull_request'
           || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
         run: |
+          # The report of an older commit would replace a newer one, or be read as the result of the last push.
+          NEWEST=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+          if [ "$NEWEST" != "$HEAD_SHA" ]; then
+            NOTE="Not posted as a comment: this is the report of $HEAD_SHA, and the pull request is at $NEWEST now."
+            echo "::notice::$NOTE"
+            printf '\n%s\n' "$NOTE" >> "$GITHUB_STEP_SUMMARY"
+            echo stale=true >> "$GITHUB_OUTPUT"
+            exit
+          fi
           EXISTING=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- psalm-ecosystem-diff -->"))) | .id' \
             | sed -n 1p)
@@ -332,9 +343,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_ID: ${{ github.event.comment.id }}
+          DONE: ${{ steps.post.outputs.stale == 'true' && 'confused' || 'rocket' }}
         run: |
           reactions="repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions"
-          gh api "$reactions" -f content=rocket --silent || echo "rocket reaction failed (non-fatal)"
+          gh api "$reactions" -f content="$DONE" --silent || echo "$DONE reaction failed (non-fatal)"
           EYES_ID=$(gh api "$reactions" \
             --jq '.[] | select(.content == "eyes" and .user.login == "github-actions[bot]") | .id' | head -1)
           if [ -n "$EYES_ID" ]; then
