@@ -14,12 +14,12 @@ declare(strict_types=1);
  * copy-on-write pages, so the largest process is often a worker. The file is
  * left empty when the figure is unavailable.
  *
- * Usage: php delta-measure.php <rss-file> <command> [args...]
+ * Usage: php measure.php <rss-file> <command> [args...]
  * Exit code: the command's status as proc_close reports it, 127 when it cannot start.
  */
 
 if (count($argv) < 3) {
-    fwrite(STDERR, "Usage: php delta-measure.php <rss-file> <command> [args...]\n");
+    fwrite(STDERR, "Usage: php measure.php <rss-file> <command> [args...]\n");
     exit(2);
 }
 
@@ -28,7 +28,7 @@ file_put_contents($rssFile, '');
 
 $process = @proc_open(array_slice($argv, 2), [STDIN, STDOUT, STDERR], $pipes);
 if (!is_resource($process)) {
-    fwrite(STDERR, "delta-measure: cannot start {$argv[2]}\n");
+    fwrite(STDERR, "measure: cannot start {$argv[2]}\n");
     exit(127);
 }
 
