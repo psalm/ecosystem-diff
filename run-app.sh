@@ -111,13 +111,16 @@ if [[ -z "$PSALM_PIN" ]]; then
         || { tail -n 30 "$SETUP_LOG" >&2; exit 1; }
 fi
 
-# md5 of the plugin's `require` and `autoload`, the only sections that change what Composer installs.
+# md5 of the sections of the plugin's composer.json that change what Composer installs or how it is loaded.
 # If they match between base and head, head reuses the base install through a symlink swap.
 plugin_dep_sig() {
     php -r '
         $d = json_decode(file_get_contents($argv[1] . "/composer.json"), true, 512, JSON_THROW_ON_ERROR);
-        $sig = ["require" => $d["require"] ?? [], "autoload" => $d["autoload"] ?? []];
-        foreach ($sig as &$s) { if (is_array($s)) { ksort($s); } }
+        $sig = [];
+        foreach (["require", "conflict", "replace", "provide", "autoload"] as $section) {
+            $sig[$section] = $d[$section] ?? [];
+            if (is_array($sig[$section])) { ksort($sig[$section]); }
+        }
         echo md5(json_encode($sig));
     ' "$1"
 }
@@ -129,11 +132,15 @@ plugin_dep_sig() {
 # clone of the history instead, with a fetch when the commit is not reachable from a branch.
 
 only_dirs() {
-    [[ "$COMPOSER" == true || -z "$DIRS" ]] && return 0
+    if [[ "$COMPOSER" == true || -z "$DIRS" ]]; then
+        # A reused source can have the dirs of an older list.
+        [[ "$(git config core.sparseCheckout)" != true ]] || logged git sparse-checkout disable
+        return
+    fi
     local dirs
     read -ra dirs <<< "$DIRS"
     git config remote.origin.promisor true && git config remote.origin.partialclonefilter blob:none \
-        && git sparse-checkout set --no-cone /composer.json "${dirs[@]/#//}"
+        && logged git sparse-checkout set --no-cone /composer.json "${dirs[@]/#//}"
 }
 
 if [[ ! -d "$APP_SRC/.git" ]]; then
@@ -156,6 +163,7 @@ if [[ ! -d "$APP_SRC/.git" ]]; then
     fi
 else
     echo "[$APP] reusing cached source at $APP_SRC" >&2
+    (cd "$APP_SRC" && only_dirs)
 fi
 
 # --- 2. Install the plugin and Psalm -----------------------------------------
@@ -229,6 +237,7 @@ want_sig="$BASE_SIG:$PSALM_PIN"
 # changes. Both sides get the newest versions they allow, so base is solved anew together with such a head,
 # and again on another day: next to a fresh head an old base would show every release since then.
 [[ "$COMPOSER" == true || "$BASE_SIG" == "$HEAD_SIG" ]] || want_sig+=":$HEAD_SIG:$(date +%F)"
+[[ "$COMPOSER" == false ]] || want_sig+=":$BEFORE_INSTALL"
 if [[ ! -f "$INSTALL/vendor/bin/psalm" || ! -f "$SIG_FILE" || "$(cat "$SIG_FILE")" != "$want_sig" ]]; then
     stage "installing dependencies"
     # A vendor of an older cache entry is the starting point; without its stamp a failed or timed-out
@@ -325,8 +334,8 @@ run_side() {
     if [[ "$relink" == composer ]]; then
         stage "relinking $label with Composer"
         configure_plugin_repo "$root" "$plugin_dir"
-        # In a project only the plugin moves, the rest stays as its composer.lock pins it.
-        local only=("$PLUGIN")
+        # In a project only the plugin moves, and of the rest what its new constraints force to move.
+        local only=("$PLUGIN" --with-all-dependencies --minimal-changes)
         [[ "$COMPOSER" == true ]] || only=()
         (cd "$root" && logged composer update ${only[@]+"${only[@]}"} "${COMPOSER_FLAGS[@]}") \
             || { echo "[$APP/$label] composer relink failed" >&2; rm -rf "$work"; return 0; }

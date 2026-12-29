@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # End to end without a real project: a project of two files in a local git repository and a plugin of one stub.
 # In the base acme() returns int, in the head string, "broken" throws, "newer" allows another major version of a
-# dependency. Needs git, php, composer, yq and Packagist.
+# dependency, "raised" requires it. Needs git, php, composer, yq and Packagist.
 set -euo pipefail
 
 TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-T=$(cd "$(mktemp -d)" && pwd -P)
+# Short, because Psalm cuts a long path in a message, and the part that a side could change is at its end.
+T=$(cd "$(mktemp -d /tmp/ed.XXXXXX)" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 COMPOSER_CACHE_DIR=$(composer config --global cache-dir 2>/dev/null)
 export COMPOSER_CACHE_DIR XDG_CACHE_HOME="$T/cache"
@@ -37,6 +38,7 @@ plugin base int
 plugin head string
 plugin broken int "$throw"
 plugin newer int '' '^1.0 || ^2.0'
+plugin raised int '' '^2.0'
 plugin old int '' '^1.0' '^6.24'
 plugin range int '' '^1.0' '^7.57.0 || dev-master'
 
@@ -50,7 +52,8 @@ mkdir -p project/src project/lib project/vendor suite
 echo '<?php throw new Exception("the vendor/ of the project was used");' > project/vendor/autoload.php
 echo '<?php function g(): int { return acme(); }' > project/lib/g.php
 echo '{"name": "acme/project"}' > project/composer.json
-echo '<?php function f(): int { return acme(); }' > project/src/f.php
+# The messages about path() have the path of the project, so they differ when the two sides do not share it.
+echo '<?php function f(): int { return acme(); } function path(): int { return __DIR__; }' > project/src/f.php
 # This one even defines the class of the plugin itself.
 cp -R project impostor
 cp base/Plugin.php impostor/src/Plugin.php
@@ -102,17 +105,24 @@ run_app impostor base head || fail "$app"
 expect 'Wrong plugin: Acme.Plugin is loaded from '
 app=other-dirs
 run_app other-dirs base head || fail "$app"
-expect '✅ other-dirs: issues \+4 −0'
+expect '✅ other-dirs: issues \+4 −0</summary>'
 for app in own-vendor shared-vendor; do
     head='head'
     run_app "$app" base head || fail "$app"
-    expect "✅ $app: issues \+2 −0"
+    yq -p=json -oy '.[].message' "out/$app/$app-base--issues.json" | grep -F "$T/out/$app/work/app/src" > /dev/null \
+        || fail "$app: no message with the path"
+    expect "✅ $app: issues \+2 −0</summary>"
     expect '^Psalm 7\.[0-9.]+$'
     yq -e '.type_coverage_pct > 0' "out/$app/$app-pr--perf.json" > /dev/null || fail "$app: no type coverage"
     head='broken'
     run_app "$app" base broken || fail "$app"
     expect "❌ $app: head crashed"
 done
+
+app=own-vendor head=raised
+run_app "$app" base raised || fail "$app"
+expect "✅ $app: issues \+[1-9]"
+expect '^Psalm 7\.[0-9.]+ · psr/link 1\.[0-9.]+ → 2\.[0-9.]+$'
 
 app=shared-vendor head=newer
 run_app "$app" base newer || fail "$app"
@@ -158,9 +168,24 @@ run_local() { # <expected exit code> <expected text> <arguments>...
     grep -qF "$text" report.md || fail "$*: no '$text'"
     echo "ok local.sh $*: exit $rc, $text"
 }
-run_local 0 '✅ shared-vendor: issues +2 −0' string
+run_local 0 '**Added** (2)' string
 run_local 0 '✅ own-vendor: issues +2 −0' --apps own-vendor main vs string
 run_local 0 '## ✅ Types: unchanged' --self-check main
+run_local 0 '## ✅ Types: unchanged' --self-check main
+! grep -q 'cached, skipping' log || fail 'the second self-check reused a result'
 run_local 3 '✅ shared-vendor: issues +' --self-check flaky
 run_local 3 '💥 shared-vendor: both crashed' --self-check broken
 [[ $(git -C plugin worktree list | wc -l) -eq 1 ]] || fail 'a worktree was left behind'
+
+# The branch main of this clone is older than origin/main, and its work starts from the newer one.
+git -C plugin checkout -q main
+git clone -q plugin clone
+cp -R head/. plugin
+commit plugin 'the head is merged'
+mv plugin upstream && mv clone plugin
+git -C plugin remote set-url origin "$T/upstream"
+git -C plugin fetch -q
+git -C plugin checkout -q --no-track -b docs origin/main
+echo docs > plugin/README.md
+commit plugin docs
+run_local 0 '## ✅ Types: unchanged' docs
