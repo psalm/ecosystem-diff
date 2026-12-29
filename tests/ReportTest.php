@@ -108,6 +108,29 @@ final class ReportTest extends TestCase
     }
 
     #[Test]
+    public function a_changed_message_alone_is_a_difference(): void
+    {
+        $issue = ['type' => 'MixedArgument', 'file_name' => 'src/f.php', 'line_from' => 1];
+        $this->side('app', 'base', issues: [['message' => 'old'] + $issue]);
+        $this->side('app', 'head', issues: [['message' => 'new'] + $issue]);
+
+        $this->assertStringContainsString('✅ app: 1 changed', $this->render(['app'], failOnDifference: true, exitCode: 3));
+        $this->render(['app']);
+    }
+
+    #[Test]
+    public function a_stage_cannot_bring_markup_into_the_report(): void
+    {
+        $this->stopped('hostile', ['== 1 x</summary><img src=x> [link](https://example.com) `code` *bold*'], ['outcome' => 'failure']);
+        $this->stopped('normal', ['== 1 running before_install: cp .env.example .env && composer require "a/b:^1.0||^2.0"'], ['outcome' => 'failure']);
+
+        $report = $this->render(['hostile', 'normal']);
+
+        $this->assertStringContainsString("💥 hostile: failed while x&lt;/summary>&lt;img src=x> &#91;link](https://example.com) &#96;code&#96; &#42;bold&#42;\n", $report);
+        $this->assertStringContainsString('💥 normal: failed while running before_install: cp .env.example .env && composer require "a/b:^1.0', $report);
+    }
+
+    #[Test]
     public function a_lost_base_alone_warns_without_failing(): void
     {
         $this->side('base-lost', 'base', crash: true);
@@ -476,7 +499,7 @@ final class ReportTest extends TestCase
     }
 
     /** @param list<string> $apps */
-    private function render(array $apps, bool $details = false): string
+    private function render(array $apps, bool $details = false, bool $failOnDifference = false, int $exitCode = 0): string
     {
         $process = \proc_open(
             [
@@ -487,6 +510,7 @@ final class ReportTest extends TestCase
                 'pr-bbbb',
                 '--apps=' . \implode(',', $apps),
                 ...($details ? ['--details'] : []),
+                ...($failOnDifference ? ['--fail-on-difference'] : []),
             ],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
@@ -498,7 +522,7 @@ final class ReportTest extends TestCase
         \fclose($pipes[1]);
         \fclose($pipes[2]);
 
-        $this->assertSame(0, \proc_close($process), $stderr);
+        $this->assertSame($exitCode, \proc_close($process), $stderr);
 
         return $stdout;
     }

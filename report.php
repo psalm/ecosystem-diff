@@ -332,7 +332,8 @@ $stopReason = static function (string $app) use ($outputDir, $loadJson): array {
     foreach ($lines === false ? [] : $lines as $line) {
         if (preg_match('/^== (\d+) (.+)$/', $line, $m) === 1) {
             $started ??= (int) $m[1];
-            $stage = $m[2];
+            // Written by the job that ran PR code, and shown in HTML and in markdown: entities work in both.
+            $stage = strtr($m[2], ['<' => '&lt;', '[' => '&#91;', '`' => '&#96;', '*' => '&#42;']);
             $last = null;
         } elseif (trim($line) !== '') {
             $last = mb_strimwidth(str_replace('`', "'", trim($line)), 0, 300, '…');
