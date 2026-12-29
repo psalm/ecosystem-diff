@@ -13,7 +13,8 @@
 # project without a result.
 #
 # The refs are checked out into throwaway git worktrees, so the working tree stays as it is and only
-# committed changes are measured. SUITE=<dir> uses another apps.yml and psalm.xml.
+# committed changes are measured. SUITE=<dir> uses another apps.yml and psalm.xml. Such a list can have private
+# projects, so its report has file paths, messages and crash causes only with the option --details.
 #
 # The markdown report goes to stdout. Projects and results stay in ~/.cache/psalm-ecosystem-diff.
 
@@ -21,6 +22,8 @@ set -euo pipefail
 
 TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 PLUGIN_DIR=$(git rev-parse --show-toplevel)
+DETAILS=""
+[[ -n "${SUITE:-}" ]] || DETAILS=--details
 SUITE="${SUITE:-$PLUGIN_DIR/tests/ecosystem}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/psalm-ecosystem-diff"
 cd "$PLUGIN_DIR"
@@ -35,13 +38,20 @@ while [[ "${1:-}" == --* ]]; do
             [[ $# -ge 2 ]] || { echo "ERROR: --apps needs a selector (try --apps help)" >&2; exit 2; }
             SELECTOR="$2"; shift 2 ;;
         --self-check) SELF_CHECK=1; shift ;;
+        --details) DETAILS=--details; shift ;;
         *) echo "ERROR: unknown option '$1'" >&2; exit 2 ;;
     esac
 done
 BASE_BRANCH=$(yq -oy -r '.base_branch' "$SUITE/apps.yml")
-# The local branch is often behind, and everything merged since then would count as a change of the head.
+# The tracking branch first: the local one is often behind, and everything merged since then would count as a change
+# of the head.
 UPSTREAM=$(git for-each-ref --format='%(upstream:short)' "refs/heads/$BASE_BRANCH")
-BASE_BRANCH=${UPSTREAM:-$BASE_BRANCH}
+for ref in "$UPSTREAM" "$BASE_BRANCH" "origin/$BASE_BRANCH"; do
+    if git rev-parse --quiet --verify "$ref^{commit}" > /dev/null; then
+        BASE_BRANCH=$ref
+        break
+    fi
+done
 
 SCRATCH=$(mktemp -d)
 cleanup() {
@@ -94,8 +104,9 @@ FLAGS=$(selected flags)
 FLAGS_SUFFIX=""
 for flag in $FLAGS; do FLAGS_SUFFIX+="+${flag#--}"; done
 NAME=$(yq -p=json -oy -r '.name | sub("/", "-")' composer.json)
-# The list, the config and the scripts decide the results as much as the commits do.
-INPUTS=$(cat "$SUITE/apps.yml" "$SUITE/psalm.xml" "$TOOL"/*.sh "$TOOL"/*.php | git hash-object --stdin | cut -c1-12)
+# The list, the config, the scripts and PHP decide the results as much as the commits do.
+INPUTS=$({ cat "$SUITE/apps.yml" "$SUITE/psalm.xml" "$TOOL"/*.sh "$TOOL"/*.php; php -r 'echo PHP_VERSION;'; } \
+    | git hash-object --stdin | cut -c1-12)
 OUT="$CACHE/$NAME/results/${BASE_SHA}--${HEAD_SHA}--psalm-${PSALM_VERSION}${FLAGS_SUFFIX}--${INPUTS}"
 if [[ $SELF_CHECK == 1 ]]; then
     # A result of an earlier run would hide what differs from run to run.
@@ -122,5 +133,5 @@ echo "Raw data: $OUT (reused while nothing changes; delete it to run again)" >&2
 php -d memory_limit=-1 "$TOOL/report.php" "$OUT" "base-$BASE_SHA" "pr-$HEAD_SHA" \
     --apps="$(selected apps_csv)" --base-ref="$BASE_REF" --head-ref="$HEAD_REF" \
     --base-sha="$BASE_SHA" --head-sha="$HEAD_SHA" \
-    --selection="$(selected label)" --flags="$FLAGS" --details \
+    --selection="$(selected label)" --flags="$FLAGS" ${DETAILS:+"$DETAILS"} \
     ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}

@@ -78,7 +78,9 @@ Unknown fields are ignored, so an app can have a `why`.
 | `tests/ecosystem/run --apps "hooks acf" <branch>` | The same selection as in a comment |
 | `tests/ecosystem/run --self-check <ref>` | One commit as both sides. Exit code 0 without a difference, 3 with a difference or with a project that has no result |
 
-It needs git, PHP, Composer and [yq](https://github.com/mikefarah/yq) 4, and measures committed changes only. Results are reused until the commits, the project list, Psalm or the tool change.
+It needs git, PHP, Composer and [yq](https://github.com/mikefarah/yq) 4, and measures committed changes only. Results are reused until the commits, the project list, Psalm, PHP or the tool change.
+
+`SUITE=<directory>` uses another `apps.yml` and `psalm.xml`. Such a list can have private projects, so its report has file paths, messages and crash causes only with `--details`.
 
 ## Read the result
 
@@ -112,7 +114,7 @@ To try a change of this repository: `ECOSYSTEM_DIFF_DIR=<checkout> tests/ecosyst
 ## Known limits
 
 - Several threads can give different issues for the same code. Run `--self-check` before you use more than one, and after you add a project.
-- In a project with `composer: true` the head keeps the dependency versions of the base, except those that its constraints force to move. With `composer: false` both sides get the newest versions that they allow.
+- In a project with `composer: true` the head keeps the dependency versions of the base, also those that the project itself requires, unless its constraints force a change. With `composer: false` both sides get the newest versions that they allow.
 - Local runs at the same time need different cache directories: set `XDG_CACHE_HOME`.
 - `MissingPureAnnotation` depends on the order of parallel work and is not compared.
 - A comment holds at most 10 entries per list, and fewer in a large report. The job summary has the same text, the artifacts of the run have all issues.

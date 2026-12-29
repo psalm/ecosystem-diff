@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End to end without a real project: a project of two files in a local git repository and a plugin of one stub.
 # In the base acme() returns int, in the head string, "broken" throws, "newer" allows another major version of a
-# dependency, "raised" requires it. Needs git, php, composer, yq and Packagist.
+# dependency, "conflict" forbids the version that the base installs. Needs git, php, composer, yq and Packagist.
 set -euo pipefail
 
 TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -38,7 +38,8 @@ plugin base int
 plugin head string
 plugin broken int "$throw"
 plugin newer int '' '^1.0 || ^2.0'
-plugin raised int '' '^2.0'
+plugin conflict int
+yq -i -p=json -o=json 'del(.require["psr/link"]) | .conflict["psr/link"] = ">=1.1.0"' conflict/composer.json
 plugin old int '' '^1.0' '^6.24'
 plugin range int '' '^1.0' '^7.57.0 || dev-master'
 
@@ -51,7 +52,7 @@ commit() { # <dir> <message>
 mkdir -p project/src project/lib project/vendor suite
 echo '<?php throw new Exception("the vendor/ of the project was used");' > project/vendor/autoload.php
 echo '<?php function g(): int { return acme(); }' > project/lib/g.php
-echo '{"name": "acme/project"}' > project/composer.json
+echo '{"name": "acme/project", "require": {"psr/link": "^1.0"}}' > project/composer.json
 # The messages about path() have the path of the project, so they differ when the two sides do not share it.
 echo '<?php function f(): int { return acme(); } function path(): int { return __DIR__; }' > project/src/f.php
 # This one even defines the class of the plugin itself.
@@ -119,10 +120,11 @@ for app in own-vendor shared-vendor; do
     expect "❌ $app: head crashed"
 done
 
-app=own-vendor head=raised
-run_app "$app" base raised || fail "$app"
-expect "✅ $app: issues \+[1-9]"
-expect '^Psalm 7\.[0-9.]+ · psr/link 1\.[0-9.]+ → 2\.[0-9.]+$'
+# The package that has to move is one that the project requires.
+app=own-vendor head=conflict
+run_app "$app" base conflict || fail "$app"
+expect "^\| ✅ $app "
+expect '^Psalm 7\.[0-9.]+ · psr/link 1\.1\.[0-9]+ → 1\.0\.0$'
 
 app=shared-vendor head=newer
 run_app "$app" base newer || fail "$app"
@@ -169,6 +171,9 @@ run_local() { # <expected exit code> <expected text> <arguments>...
     echo "ok local.sh $*: exit $rc, $text"
 }
 run_local 0 '**Added** (2)' string
+SUITE="$T/suite" run_local 0 '✅ shared-vendor: issues +2 −0' string
+! grep -q 'src/f.php' report.md || fail 'the report of another list has file paths'
+SUITE="$T/suite" run_local 0 '**Added** (2)' --details string
 run_local 0 '✅ own-vendor: issues +2 −0' --apps own-vendor main vs string
 run_local 0 '## ✅ Types: unchanged' --self-check main
 run_local 0 '## ✅ Types: unchanged' --self-check main
@@ -188,4 +193,10 @@ git -C plugin fetch -q
 git -C plugin checkout -q --no-track -b docs origin/main
 echo docs > plugin/README.md
 commit plugin docs
+run_local 0 '## ✅ Types: unchanged' docs
+# Without a local main, and with one whose tracking branch is gone.
+git -C plugin branch -q -D main
+run_local 0 '## ✅ Types: unchanged' docs
+git -C plugin branch -q --track main origin/main
+git -C plugin config branch.main.merge refs/heads/gone
 run_local 0 '## ✅ Types: unchanged' docs
