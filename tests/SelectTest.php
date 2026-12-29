@@ -2,24 +2,24 @@
 
 declare(strict_types=1);
 
-namespace Tests\Psalm\LaravelPlugin\Unit\Ci;
+namespace Psalm\EcosystemDiff\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Guards the flag half of `bin/ci/delta-select-apps.php`: `/psalm-delta` comments are untrusted, and the flags
- * it emits run PR code in CI, so only flags declared in the registry, or a `--plugin-option` within a shell-safe
- * charset, may reach the output.
+ * Guards the flag half of `select.php`: `/ecosystem-diff` comments are untrusted, and the flags
+ * it emits run PR code in CI, so only flags declared in the registry may reach the output; a `*` in one stands for a
+ * shell-safe charset.
  */
-final class DeltaSelectAppsTest extends TestCase
+final class SelectTest extends TestCase
 {
     private const SHA = '0123456789abcdef0123456789abcdef01234567';
 
     private const REGISTRY = [
         'groups' => ['default' => 'Baseline', 'blade' => 'Blade-heavy apps'],
-        'flags' => ['--blade' => 'Blade on', '--no-blade' => 'Blade off', '--opt=camelKey=x' => 'Mixed case'],
+        'flags' => ['--blade' => 'Blade on', '--no-blade' => 'Blade off', '--opt=camelKey=x' => 'Mixed case', '--plugin-option=*=*' => 'Any plugin setting'],
         'apps' => [
             ['name' => 'alpha', 'ref' => self::SHA, 'groups' => ['default']],
             ['name' => 'beta', 'ref' => self::SHA, 'groups' => ['blade']],
@@ -48,7 +48,7 @@ final class DeltaSelectAppsTest extends TestCase
         yield 'order preserved' => ['--no-blade blade --blade', 'alpha,beta', '--no-blade --blade'];
         // Plugin option keys are camelCase, so only names and groups are case-folded.
         yield 'flag case kept' => ['BLADE --opt=camelKey=x', 'alpha,beta', '--opt=camelKey=x'];
-        yield 'undeclared plugin option' => [
+        yield 'pattern flag' => [
             'blade --blade --plugin-option=modelProperties.columnFallback=none',
             'alpha,beta',
             '--blade --plugin-option=modelProperties.columnFallback=none',
@@ -121,7 +121,7 @@ final class DeltaSelectAppsTest extends TestCase
         yield 'registry declares no flags' => [
             \array_diff_key(self::REGISTRY, ['flags' => true]),
             '--blade',
-            'Flags: none declared, or any `--plugin-option=KEY=VALUE`.',
+            'Flags: none declared.',
         ];
         yield 'plugin option with a second equals' => [self::REGISTRY, '--plugin-option=a=b=c', '- `--plugin-option=a=b=c`'];
         yield 'plugin option with shell characters' => [self::REGISTRY, '--plugin-option=blade=$(id)', '(not echoed)'];
@@ -195,7 +195,7 @@ final class DeltaSelectAppsTest extends TestCase
     private function execute(array $registry, string $selector, array $env = []): array
     {
         $process = \proc_open(
-            [\PHP_BINARY, \dirname(__DIR__, 3) . '/bin/ci/delta-select-apps.php', $selector],
+            [\PHP_BINARY, \dirname(__DIR__) . '/select.php', $selector],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,
