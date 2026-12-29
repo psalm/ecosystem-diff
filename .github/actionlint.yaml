@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know these two yet (rhysd/actionlint#757, #762).
+paths:
+  .github/workflows/ecosystem-diff.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'
+      - 'unexpected key "cache-mode"'
