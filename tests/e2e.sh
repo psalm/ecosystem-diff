@@ -1,33 +1,49 @@
 #!/usr/bin/env bash
-# End to end without a real project: a two-file project in a local git repository and a plugin of one stub.
-# Base says acme() returns int, head says string, "broken" throws. Needs git, php, composer, yq and Packagist.
+# End to end without a real project: a project of two files in a local git repository and a plugin of one stub.
+# In the base acme() returns int, in the head string, "broken" throws, "newer" allows another major version of a
+# dependency. Needs git, php, composer, yq and Packagist.
 set -euo pipefail
 
 TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-T=$(mktemp -d)
+T=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$T"' EXIT
+COMPOSER_CACHE_DIR=$(composer config --global cache-dir 2>/dev/null)
+export COMPOSER_CACHE_DIR XDG_CACHE_HOME="$T/cache"
+# Psalm prints no type coverage for a coding agent, so every run here has to hide the marker.
+export CLAUDECODE=1
 cd "$T"
 
-plugin() { # <dir> <return type of acme()> [extra statement]
+plugin() { # <dir> <return type of acme()> [extra statement] [psr/link] [vimeo/psalm]
     mkdir -p "$1/stubs"
-    cat > "$1/composer.json" <<'JSON'
-{"name": "acme/psalm-plugin", "require": {"vimeo/psalm": "^7.58.0"}, "autoload": {"psr-4": {"Acme\\": "."}}}
+    cat > "$1/composer.json" <<JSON
+{"name": "acme/psalm-plugin", "require": {"psr/link": "${4:-^1.0}", "vimeo/psalm": "${5:-^7.58.0}"}, "autoload": {"psr-4": {"Acme\\\\": "."}}}
 JSON
-    echo "<?php function acme(): $2 {}" > "$1/stubs/acme.phpstub"
+    echo "<?php function acme(): $2 {}" > "$1/stubs/1.phpstub"
+    echo "<?php function acme(): float {}" > "$1/stubs/2.phpstub"
     cat > "$1/Plugin.php" <<PHP
 <?php
 namespace Acme;
 final class Plugin implements \Psalm\Plugin\PluginEntryPointInterface {
     public function __invoke(\Psalm\Plugin\RegistrationInterface \$registration, ?\SimpleXMLElement \$config = null): void {
+        \$stub = \Composer\InstalledVersions::getVersion('psr/link')[0];
         ${3:-}
-        \$registration->addStubFile(__DIR__ . '/stubs/acme.phpstub');
+        \$registration->addStubFile(__DIR__ . "/stubs/{\$stub}.phpstub");
     }
 }
 PHP
 }
+throw='throw new \RuntimeException("boom");'
 plugin base int
 plugin head string
-plugin broken int 'throw new \RuntimeException("boom");'
+plugin broken int "$throw"
+plugin newer int '' '^1.0 || ^2.0'
+plugin old int '' '^1.0' '^6.24'
+plugin range int '' '^1.0' '^7.57.0 || dev-master'
+
+commit() { # <dir> <message>
+    git -C "$1" add .
+    git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "$2"
+}
 
 # The project carries a vendor/ directory of its own, which must not decide which plugin runs.
 mkdir -p project/src project/lib project/vendor suite
@@ -41,8 +57,7 @@ cp base/Plugin.php impostor/src/Plugin.php
 echo '{"name": "acme/impostor", "autoload": {"files": ["src/Plugin.php"]}}' > impostor/composer.json
 for repo in project impostor; do
     git -C "$repo" init -q
-    git -C "$repo" add .
-    git -C "$repo" -c user.name=t -c user.email=t@t commit -qm t
+    commit "$repo" project
 done
 cat > suite/psalm.xml <<'XML'
 <?xml version="1.0"?>
@@ -55,23 +70,97 @@ app="repo: file://$T/project, ref: $(git -C project rev-parse HEAD)"
 cat > suite/apps.yml <<YML
 base_branch: main
 php: "8.4"
+groups: {default: One project, more: The rest}
 apps:
-  - {name: own-vendor, $app}
-  - {name: shared-vendor, $app, composer: false}
-  - {name: other-dirs, $app, composer: false, dirs: [lib, src/f.php]}
-  - {name: impostor, repo: file://$T/impostor, ref: $(git -C impostor rev-parse HEAD)}
+  - {name: shared-vendor, $app, composer: false, groups: [default]}
+  - {name: own-vendor, $app, groups: [more]}
+  - {name: other-dirs, $app, composer: false, dirs: [lib, src/f.php], groups: [more]}
+  - {name: impostor, repo: file://$T/impostor, ref: $(git -C impostor rev-parse HEAD), groups: [more]}
 YML
+cp -R suite suite-lowest
+echo 'psalm_version: lowest' >> suite-lowest/apps.yml
 
-check() { # <app> <head> <expected text of the report>
-    bash "$TOOL/run-app.sh" --suite suite --app "$1" --plugin-base base --plugin-head "$2" \
-        --out "out-$2" --base-label base --head-label pr --app-src "apps/$1" 2> log || { cat log; exit 1; }
-    php "$TOOL/report.php" "out-$2" base pr --apps="$1" --details > report.md
-    grep -qF "$3" report.md || { echo "FAIL $1 $2: no '$3' in:"; cat report.md log; exit 1; }
-    echo "ok $1 $2: $3"
+fail() { echo "FAIL $1"; cat report.md log; exit 1; }
+
+# --- Runner and report -------------------------------------------------------
+
+run_app() { # <app> <base> <head> [suite]
+    rm -rf out
+    local rc=0
+    bash "$TOOL/run-app.sh" --suite "${4:-suite}" --app "$1" --plugin-base "$2" --plugin-head "$3" \
+        --out out --base-label base --head-label pr --app-src "apps/$1" 2> log || rc=$?
+    php "$TOOL/report.php" out base pr --apps="$1" --details > report.md
+    return $rc
 }
-check impostor head 'Wrong plugin: Acme\Plugin is loaded from '
-check other-dirs head '✅ other-dirs: issues +4 −0'
+expect() { # <regular expression>
+    grep -qE "$1" report.md || fail "$app $head: no '$1'"
+    echo "ok $app $head: $1"
+}
+
+app=impostor head='head'
+run_app impostor base head || fail "$app"
+expect 'Wrong plugin: Acme.Plugin is loaded from '
+app=other-dirs
+run_app other-dirs base head || fail "$app"
+expect '✅ other-dirs: issues \+4 −0'
 for app in own-vendor shared-vendor; do
-    check "$app" head "✅ $app: issues +2 −0"
-    check "$app" broken "❌ $app: head crashed"
+    head='head'
+    run_app "$app" base head || fail "$app"
+    expect "✅ $app: issues \+2 −0"
+    expect '^Psalm 7\.[0-9.]+$'
+    yq -e '.type_coverage_pct > 0' "out/$app/$app-pr--perf.json" > /dev/null || fail "$app: no type coverage"
+    head='broken'
+    run_app "$app" base broken || fail "$app"
+    expect "❌ $app: head crashed"
 done
+
+app=shared-vendor head=newer
+run_app "$app" base newer || fail "$app"
+expect "✅ $app: issues \+[1-9]"
+expect '^Psalm 7\.[0-9.]+ · psr/link 1\.[0-9.]+ → 2\.[0-9.]+$'
+
+# --- Version of Psalm --------------------------------------------------------
+
+head='range, lowest'
+run_app "$app" range range suite-lowest || fail "$app"
+expect '^Psalm 7\.57\.0$'
+highest=$(bash "$TOOL/psalm-version.sh" suite range range)
+[[ "$highest" =~ ^[0-9.]+$ && "$highest" != 7.57.0 ]] || fail "highest is $highest"
+echo "ok highest: $highest"
+head=old
+! run_app "$app" base old || fail 'no error without a common release'
+expect 'stopped while choosing the version of Psalm'
+expect 'No stable release of Psalm satisfies both plugins: base requires "\^7\.58\.0", head requires "\^6\.24"'
+
+# --- Local command -----------------------------------------------------------
+
+git init -q -b main plugin
+cp -R base/. plugin
+mkdir -p plugin/tests
+cp -R suite plugin/tests/ecosystem
+commit plugin base
+git -C plugin checkout -q -b string
+cp -R head/. plugin
+commit plugin string
+git -C plugin checkout -q -b flaky
+# Loads the other stub from the second run on.
+plugin plugin int "if (file_exists('$T/ran')) { \$stub = '2'; } touch('$T/ran');"
+commit plugin flaky
+git -C plugin checkout -q -b broken
+plugin plugin int "$throw"
+commit plugin broken
+
+run_local() { # <expected exit code> <expected text> <arguments>...
+    local want=$1 text=$2 rc=0
+    shift 2
+    (cd plugin && bash "$TOOL/local.sh" "$@") > report.md 2> log || rc=$?
+    [[ $rc == "$want" ]] || fail "$*: exit code $rc instead of $want"
+    grep -qF "$text" report.md || fail "$*: no '$text'"
+    echo "ok local.sh $*: exit $rc, $text"
+}
+run_local 0 '✅ shared-vendor: issues +2 −0' string
+run_local 0 '✅ own-vendor: issues +2 −0' --apps own-vendor main vs string
+run_local 0 '## ✅ Types: unchanged' --self-check main
+run_local 3 '✅ shared-vendor: issues +' --self-check flaky
+run_local 3 '💥 shared-vendor: both crashed' --self-check broken
+[[ $(git -C plugin worktree list | wc -l) -eq 1 ]] || fail 'a worktree was left behind'
