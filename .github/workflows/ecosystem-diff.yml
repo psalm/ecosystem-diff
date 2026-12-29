@@ -75,6 +75,7 @@ jobs:
       base_label: ${{ steps.refs.outputs.base_label }}
       head_label: ${{ steps.refs.outputs.head_label }}
       pr_number: ${{ steps.refs.outputs.pr_number }}
+      list_sha: ${{ steps.list.outputs.commit }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -82,6 +83,7 @@ jobs:
           egress-policy: audit
 
       - name: Checkout the project list (never from the PR)
+        id: list
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || github.sha }}
@@ -193,10 +195,10 @@ jobs:
           path: plugin-head
           persist-credentials: false
 
-      - name: Checkout the project list (never from the PR)
+      - name: Checkout the project list (the commit that prepare used)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || github.sha }}
+          ref: ${{ needs.prepare.outputs.list_sha }}
           sparse-checkout: tests/ecosystem
           path: plugin
           persist-credentials: false
@@ -343,7 +345,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_ID: ${{ github.event.comment.id }}
-          DONE: ${{ steps.post.outputs.stale == 'true' && 'confused' || 'rocket' }}
+          DONE: ${{ steps.post.outcome == 'success' && steps.post.outputs.stale != 'true' && 'rocket' || 'confused' }}
         run: |
           reactions="repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions"
           gh api "$reactions" -f content="$DONE" --silent || echo "$DONE reaction failed (non-fatal)"
