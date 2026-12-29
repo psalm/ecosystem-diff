@@ -6,7 +6,6 @@
 # Usage (in a checkout of the plugin):
 #   tests/ecosystem/run <head-ref>                        # base = merge-base(<base_branch>, head)
 #   tests/ecosystem/run <base-ref> vs <head-ref>          # explicit base + head
-#   tests/ecosystem/run main vs main                      # must show no difference: is a run repeatable?
 #   tests/ecosystem/run --apps "octane vito" <head-ref>   # what follows /ecosystem-diff in a comment
 #
 # The refs are checked out into throwaway git worktrees, so the working tree stays as it is and only
@@ -32,15 +31,23 @@ if [[ "${1:-}" == --apps ]]; then
 fi
 BASE_BRANCH=$(yq -oy -r '.base_branch' "$SUITE/apps.yml")
 
+SCRATCH=$(mktemp -d)
+cleanup() {
+    git worktree remove --force "$SCRATCH/base" 2>/dev/null || true
+    git worktree remove --force "$SCRATCH/head" 2>/dev/null || true
+    rm -rf "$SCRATCH"
+}
+trap cleanup EXIT
+
 # --- Which projects ----------------------------------------------------------
 
-CHANGED_FILES=$(mktemp)
+export CHANGED_FILES="$SCRATCH/changed-files"
+: > "$CHANGED_FILES"
 case $# in
     1) git diff --name-only "$BASE_BRANCH...$1" > "$CHANGED_FILES" 2>/dev/null || true ;;
     3) git diff --name-only "$1...$3" > "$CHANGED_FILES" 2>/dev/null || true ;;
 esac
-SELECTION=$(yq -o=json "$SUITE/apps.yml" | CHANGED_FILES="$CHANGED_FILES" php "$TOOL/select.php" "$SELECTOR") || exit 2
-rm -f "$CHANGED_FILES"
+SELECTION=$(yq -o=json "$SUITE/apps.yml" | php "$TOOL/select.php" "$SELECTOR") || exit 2
 selected() { yq -p=json -oy -r ".$1" <<< "$SELECTION"; }
 case "$(selected status)" in
     run) ;;
@@ -61,27 +68,21 @@ else
     echo "Usage: tests/ecosystem/run [--apps '<selector>'] <head-ref> | <base-ref> vs <head-ref>" >&2
     exit 1
 fi
-BASE_SHA=$(git rev-parse --short "$BASE_REF") || exit 1
-HEAD_SHA=$(git rev-parse --short "$HEAD_REF") || exit 1
+BASE_SHA=$(git rev-parse --short "$BASE_REF^{commit}") || exit 1
+HEAD_SHA=$(git rev-parse --short "$HEAD_REF^{commit}") || exit 1
 [[ $# -eq 3 || "$BASE_SHA" != "$HEAD_SHA" ]] || { echo "ERROR: $HEAD_REF has no commit of its own." >&2; exit 1; }
+git worktree add --detach --force "$SCRATCH/base" "$BASE_REF" --quiet
+git worktree add --detach --force "$SCRATCH/head" "$HEAD_REF" --quiet
+# Once for all projects: a release of Psalm during a long run must not split it.
+PSALM_VERSION=$(bash "$TOOL/psalm-version.sh" "$SUITE" "$SCRATCH/base" "$SCRATCH/head") || exit 1
 
 FLAGS=$(selected flags)
 FLAGS_SUFFIX=""
 for flag in $FLAGS; do FLAGS_SUFFIX+="+${flag#--}"; done
 NAME=$(yq -p=json -oy -r '.name | sub("/", "-")' composer.json)
-OUT="$CACHE/$NAME/results/${BASE_SHA}--${HEAD_SHA}${FLAGS_SUFFIX}"
+OUT="$CACHE/$NAME/results/${BASE_SHA}--${HEAD_SHA}--psalm-${PSALM_VERSION}${FLAGS_SUFFIX}"
 mkdir -p "$OUT"
-echo "Base: $BASE_REF ($BASE_SHA)   Head: $HEAD_REF ($HEAD_SHA)" >&2
-
-WORKTREES=$(mktemp -d)
-cleanup() {
-    git worktree remove --force "$WORKTREES/base" 2>/dev/null || true
-    git worktree remove --force "$WORKTREES/head" 2>/dev/null || true
-    rm -rf "$WORKTREES"
-}
-trap cleanup EXIT
-git worktree add --detach --force "$WORKTREES/base" "$BASE_REF" --quiet
-git worktree add --detach --force "$WORKTREES/head" "$HEAD_REF" --quiet
+echo "Base: $BASE_REF ($BASE_SHA)   Head: $HEAD_REF ($HEAD_SHA)   Psalm $PSALM_VERSION" >&2
 
 # --- Run and report ----------------------------------------------------------
 
@@ -90,8 +91,8 @@ while IFS=$'\t' read -r app ref php_version; do
     [[ "$php_version" == "$LOCAL_PHP" ]] \
         || echo "WARN: $app runs on php $php_version in CI, here on $LOCAL_PHP; the install may differ." >&2
     echo "=== $app ===" >&2
-    bash "$TOOL/run-app.sh" --suite "$SUITE" --app "$app" \
-        --plugin-base "$WORKTREES/base" --plugin-head "$WORKTREES/head" \
+    bash "$TOOL/run-app.sh" --suite "$SUITE" --app "$app" --psalm-version "$PSALM_VERSION" \
+        --plugin-base "$SCRATCH/base" --plugin-head "$SCRATCH/head" \
         --out "$OUT" --base-label "base-$BASE_SHA" --head-label "pr-$HEAD_SHA" \
         --app-src "$CACHE/$NAME/apps/$app-$ref" --flags "$FLAGS" < /dev/null || echo "WARN: $app runner failed" >&2
 done < <(selected 'matrix.include[] | [.name, .ref, .php] | @tsv')

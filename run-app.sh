@@ -8,14 +8,13 @@
 #   run-app.sh --suite <dir with apps.yml and psalm.xml> --app <name> \
 #       --plugin-base <checkout> --plugin-head <checkout> \
 #       --out <dir> --base-label base-AAAA --head-label pr-BBBB \
-#       --app-src <cacheable dir> [--flags '--find-dead-code']
-#   run-app.sh --suite <dir> --app <name> --plugin-base <checkout> --out <dir> \
-#       --app-src <cacheable dir> --install-only
+#       --app-src <cacheable dir> [--flags '--find-dead-code'] [--psalm-version 7.58.0]
 #
 # Output (per side, <label> in {base-label, head-label}):
 #   <out>/<app>/<app>-<label>--issues.json   (Psalm --report JSON)
 #   <out>/<app>/<app>-<label>--perf.json     (wall_seconds, type_coverage_pct, total_issues,
 #                                             exit_code, peak_rss_mb, see measure.php)
+#   <out>/<app>/<app>-<label>--versions.json (installed packages without the plugin itself, name => version)
 #   <out>/<app>/<app>-<label>--crash.log     (only when the side wrote no report)
 #   <out>/<app>/<app>--setup.log             (`== <epoch> <stage>` markers plus clone/Composer output)
 #
@@ -24,7 +23,7 @@
 
 set -euo pipefail
 
-SUITE="" APP="" PLUGIN_BASE="" PLUGIN_HEAD="" OUT="" BASE_LABEL="" HEAD_LABEL="" APP_SRC="" FLAGS="" INSTALL_ONLY=0
+SUITE="" APP="" PLUGIN_BASE="" PLUGIN_HEAD="" OUT="" BASE_LABEL="" HEAD_LABEL="" APP_SRC="" FLAGS="" PSALM_PIN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --suite) SUITE="$2"; shift 2 ;;
@@ -36,16 +35,16 @@ while [[ $# -gt 0 ]]; do
         --head-label) HEAD_LABEL="$2"; shift 2 ;;
         --app-src) APP_SRC="$2"; shift 2 ;;
         --flags) FLAGS="$2"; shift 2 ;;
-        --install-only) INSTALL_ONLY=1; shift ;;
+        --psalm-version) PSALM_PIN="$2"; shift 2 ;;
         *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
-[[ $INSTALL_ONLY == 1 ]] && PLUGIN_HEAD="$PLUGIN_BASE" BASE_LABEL=- HEAD_LABEL=-
 for req in SUITE APP PLUGIN_BASE PLUGIN_HEAD OUT BASE_LABEL HEAD_LABEL APP_SRC; do
     [[ -n "${!req}" ]] || { echo "ERROR: --$(echo "$req" | tr '[:upper:]_' '[:lower:]-') is required" >&2; exit 2; }
 done
 
 SUITE=$(cd "$SUITE" && pwd -P)
+TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 # --- Settings of this app ----------------------------------------------------
 #
@@ -104,25 +103,13 @@ fast_copy() {
     cp -a "$1" "$2"
 }
 
-# The Psalm of both sides: the higher of the base and head plugins' `vimeo/psalm` floors, as one exact
-# version. A range would drift between base and head runs (or across cached vendors), and an exact tag
-# keeps dev-master out under `minimum-stability: dev`.
-PSALM_PIN=$(php -r '
-    $pin = "";
-    foreach (array_slice($argv, 1) as $dir) {
-        $d = json_decode(file_get_contents($dir . "/composer.json"), true, 512, JSON_THROW_ON_ERROR);
-        // First alternative of e.g. "^7.3.2@stable || ^8": its floor is the lowest version it accepts.
-        $floor = preg_replace(["/@\w+/", "/^[\s^~>=v]+/", "/\s.*$/"], "", explode("|", (string) ($d["require"]["vimeo/psalm"] ?? ""))[0]);
-        if (preg_match("/^\d+(\.\d+){0,2}$/", $floor) !== 1) {
-            fwrite(STDERR, "cannot derive a vimeo/psalm floor from {$dir}/composer.json\n");
-            exit(1);
-        }
-        if ($pin === "" || version_compare($floor, $pin, ">")) {
-            $pin = $floor;
-        }
-    }
-    echo $pin;
-' "$PLUGIN_BASE" "$PLUGIN_HEAD")
+# The Psalm of both sides, as one exact version. A range would drift between base and head runs (or across
+# cached vendors), and an exact tag keeps dev-master out under `minimum-stability: dev`.
+if [[ -z "$PSALM_PIN" ]]; then
+    stage "choosing the version of Psalm"
+    PSALM_PIN=$(bash "$TOOL/psalm-version.sh" "$SUITE" "$PLUGIN_BASE" "$PLUGIN_HEAD" 2>> "$SETUP_LOG") \
+        || { tail -n 30 "$SETUP_LOG" >&2; exit 1; }
+fi
 
 # md5 of the plugin's `require` and `autoload`, the only sections that change what Composer installs.
 # If they match between base and head, head reuses the base install through a symlink swap.
@@ -239,8 +226,9 @@ HEAD_SIG=$(plugin_dep_sig "$PLUGIN_HEAD")
 SIG_FILE="$INSTALL/.plugin-dep-sig"
 want_sig="$BASE_SIG:$PSALM_PIN"
 # In the shared root the plugin's own dependencies (e.g. stubs) are what a head with other constraints
-# changes. Both sides get the newest versions they allow, so base is solved anew together with such a head.
-[[ "$COMPOSER" == true || "$BASE_SIG" == "$HEAD_SIG" ]] || want_sig+=":$HEAD_SIG"
+# changes. Both sides get the newest versions they allow, so base is solved anew together with such a head,
+# and again on another day: next to a fresh head an old base would show every release since then.
+[[ "$COMPOSER" == true || "$BASE_SIG" == "$HEAD_SIG" ]] || want_sig+=":$HEAD_SIG:$(date +%F)"
 if [[ ! -f "$INSTALL/vendor/bin/psalm" || ! -f "$SIG_FILE" || "$(cat "$SIG_FILE")" != "$want_sig" ]]; then
     stage "installing dependencies"
     # A vendor of an older cache entry is the starting point; without its stamp a failed or timed-out
@@ -280,9 +268,6 @@ else
     echo "[$APP] reusing installed vendor" >&2
 fi
 write_psalm_xml
-[[ $INSTALL_ONLY == 1 ]] && exit 0
-
-MEASURE_PHP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/measure.php"
 
 # --- 3. Run one side: link the plugin, run Psalm, emit JSON ------------------
 
@@ -341,6 +326,12 @@ run_side() {
     fast_copy "$plugin_dir" "$work/plugin"
     rm -rf "${root:?}/vendor/$PLUGIN"
     ln -s "$work/plugin" "$root/vendor/$PLUGIN"
+    php -r '
+        $installed = json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR)["packages"];
+        $versions = array_column($installed, "version", "name");
+        unset($versions[$argv[2]]);
+        echo json_encode($versions, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    ' "$root/vendor/composer/installed.json" "$PLUGIN" > "$prefix--versions.json"
     stage "analysing $label"
 
     local out_txt err_txt rss_txt side_tmp t0 exit_code=0 wall coverage count peak_rss
@@ -350,7 +341,7 @@ run_side() {
     # the state of base into head.
     check_plugin "$work/app" "$work/plugin" 2>"$err_txt" && (
         cd "$work/app"
-        TMPDIR="$side_tmp" php "$MEASURE_PHP" "$rss_txt" php \
+        TMPDIR="$side_tmp" php "$TOOL/measure.php" "$rss_txt" php \
             "${PSALM[@]}" -c psalm.xml \
             --no-cache --no-diff --no-progress --no-suggestions --monochrome \
             ${FLAGS_EXTRA[@]+"${FLAGS_EXTRA[@]}"} \
