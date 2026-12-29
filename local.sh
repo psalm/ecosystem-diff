@@ -39,6 +39,9 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 BASE_BRANCH=$(yq -oy -r '.base_branch' "$SUITE/apps.yml")
+# The local branch is often behind, and everything merged since then would count as a change of the head.
+UPSTREAM=$(git for-each-ref --format='%(upstream:short)' "refs/heads/$BASE_BRANCH")
+BASE_BRANCH=${UPSTREAM:-$BASE_BRANCH}
 
 SCRATCH=$(mktemp -d)
 cleanup() {
@@ -91,7 +94,9 @@ FLAGS=$(selected flags)
 FLAGS_SUFFIX=""
 for flag in $FLAGS; do FLAGS_SUFFIX+="+${flag#--}"; done
 NAME=$(yq -p=json -oy -r '.name | sub("/", "-")' composer.json)
-OUT="$CACHE/$NAME/results/${BASE_SHA}--${HEAD_SHA}--psalm-${PSALM_VERSION}${FLAGS_SUFFIX}"
+# The list, the config and the scripts decide the results as much as the commits do.
+INPUTS=$(cat "$SUITE/apps.yml" "$SUITE/psalm.xml" "$TOOL"/*.sh "$TOOL"/*.php | git hash-object --stdin | cut -c1-12)
+OUT="$CACHE/$NAME/results/${BASE_SHA}--${HEAD_SHA}--psalm-${PSALM_VERSION}${FLAGS_SUFFIX}--${INPUTS}"
 if [[ $SELF_CHECK == 1 ]]; then
     # A result of an earlier run would hide what differs from run to run.
     OUT="$CACHE/$NAME/results/self-check"
@@ -113,9 +118,9 @@ while IFS=$'\t' read -r app ref php_version; do
         --app-src "$CACHE/$NAME/apps/$app-$ref" --flags "$FLAGS" < /dev/null || echo "WARN: $app runner failed" >&2
 done < <(selected 'matrix.include[] | [.name, .ref, .php] | @tsv')
 
-echo "Raw data: $OUT (reused for the same commits and Psalm; delete it to run again)" >&2
+echo "Raw data: $OUT (reused while nothing changes; delete it to run again)" >&2
 php -d memory_limit=-1 "$TOOL/report.php" "$OUT" "base-$BASE_SHA" "pr-$HEAD_SHA" \
     --apps="$(selected apps_csv)" --base-ref="$BASE_REF" --head-ref="$HEAD_REF" \
     --base-sha="$BASE_SHA" --head-sha="$HEAD_SHA" \
-    --selection="$(selected label)" --flags="$FLAGS" \
+    --selection="$(selected label)" --flags="$FLAGS" --details \
     ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
