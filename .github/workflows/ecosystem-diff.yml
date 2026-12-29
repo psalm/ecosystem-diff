@@ -305,8 +305,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p out && find out ! -type f ! -type d -delete
-          bash tool/comment.sh > comment.md
-          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          bash tool/comment.sh "$GITHUB_STEP_SUMMARY" > comment.md
 
       # The token of a fork PR and of Dependabot cannot write. Their report is the job summary above, and
       # `/ecosystem-diff` by a maintainer posts one as a comment.
