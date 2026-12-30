@@ -2,7 +2,10 @@
 #
 # Post the report in the directory $1 as the sticky comment of its pull request. The directory has the files
 # pr_number, head_sha and report.md. Environment: GH_TOKEN, HEAD_SHA (the commit of the run), RUN_URL, RUN_KIND
-# (`automatic` or `requested`).
+# (`automatic` or `requested`), and HEAD_REPO (the repository of that commit) or OWN_RUN=true.
+#
+# Without OWN_RUN=true the directory is an artifact of a run whose workflow file a fork controls. So nothing in it is
+# believed: the pull request it names must be open and have the commit and the repository of the run.
 #
 # Line 2 of a comment tells which kind of run wrote it, and for which commit. The report of an automatic run does not
 # replace a requested one of the same commit. Comments of older versions have no such line and are replaced.
@@ -31,9 +34,14 @@ number=$(head -c 20 "$1/pr_number" | tr '\0' x)
 [[ $number =~ ^[1-9][0-9]{0,8}$ ]] || skip 'pr_number is not a number.'
 [[ $(head -c 50 "$1/head_sha" | tr '\0' x) == "$HEAD_SHA" ]] || skip 'head_sha is not the commit of the run.'
 
-newest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq .head.sha) || skip "cannot read pull request $number."
+# A skip, not a failure: a failed run would show up on the default branch, and a fork could cause it.
+pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
+    --jq '"\(.head.sha) \(.state) \(.head.repo.full_name // "deleted")"') || skip "cannot read pull request $number."
+newest=${pull%% *}
 [[ $newest == "$HEAD_SHA" ]] \
     || skip "this is the report of $HEAD_SHA, and the pull request is at $newest now."
+[[ ${OWN_RUN:-} == true || ${pull#* } == "open $HEAD_REPO" ]] \
+    || skip "pull request $number is closed or belongs to another repository than the run."
 
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments?per_page=100" --jq '
     .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("'"$MARKER"'")))

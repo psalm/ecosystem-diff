@@ -37,7 +37,7 @@ final class PostTest extends TestCase
     }
 
     #[Test]
-    public function a_report_is_posted(): void
+    public function the_report_of_a_fork_is_posted(): void
     {
         $this->assertSame(self::CREATED, $this->post());
         $this->assertStringStartsWith(self::MARKER . "\n", $this->body());
@@ -118,12 +118,22 @@ final class PostTest extends TestCase
     }
 
     #[Test]
-    public function the_report_of_an_older_commit_is_not_posted(): void
+    #[DataProvider('foreignPulls')]
+    public function a_pull_request_that_is_not_the_one_of_the_run_gets_no_comment(string $head, ?string $repo, string $state, string $runRepo): void
     {
-        $this->pull(12, self::NEW_HEAD);
+        $this->pull(12, $head, $repo, $state);
 
-        $this->assertNotPosted();
-        $this->assertStringContainsString(self::NEW_HEAD, (string) \file_get_contents("{$this->dir}/summary"));
+        $this->assertNotPosted(['HEAD_REPO' => $runRepo]);
+    }
+
+    /** @return iterable<string, array{string, ?string, string, string}> */
+    public static function foreignPulls(): iterable
+    {
+        yield 'a newer commit' => [self::NEW_HEAD, self::FORK, 'open', self::FORK];
+        yield 'the same commit in another fork' => [self::HEAD, 'victim/plugin', 'open', self::FORK];
+        yield 'the same commit in the plugin itself' => [self::HEAD, 'acme/plugin', 'open', self::FORK];
+        yield 'closed' => [self::HEAD, self::FORK, 'closed', self::FORK];
+        yield 'both repositories deleted' => [self::HEAD, null, 'open', ''];
     }
 
     #[Test]
@@ -238,6 +248,19 @@ final class PostTest extends TestCase
         \file_put_contents("{$this->dir}/calls", '');
 
         $this->assertSame(self::UPDATED, $this->post());
+    }
+
+    #[Test]
+    public function a_run_of_our_own_needs_no_open_pull_request_but_the_current_commit(): void
+    {
+        $own = ['OWN_RUN' => 'true', 'HEAD_REPO' => null, 'RUN_KIND' => 'requested'];
+        $this->pull(12, self::HEAD, null, 'closed');
+        $this->assertSame(self::CREATED, $this->post($own));
+
+        \file_put_contents("{$this->dir}/calls", '');
+        $this->pull(12, self::NEW_HEAD);
+        $this->assertNotPosted($own);
+        $this->assertStringContainsString(self::NEW_HEAD, (string) \file_get_contents("{$this->dir}/summary"));
     }
 
     private function pull(int $number, string $head, ?string $repo = self::FORK, string $state = 'open'): void
