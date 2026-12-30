@@ -233,7 +233,8 @@ HEAD_SIG=$(plugin_dep_sig "$PLUGIN_HEAD")
 # What the installed vendor was solved against. A cached install is reused only when it provably matches:
 # a vendor of another plugin line loads the wrong Psalm and fatals at class load.
 SIG_FILE="$INSTALL/.plugin-dep-sig"
-want_sig="$BASE_SIG:$PSALM_PIN:$PLUGIN_VERSION"
+# Raise the number when an installation of an older runner must not be reused.
+want_sig="2:$BASE_SIG:$PSALM_PIN:$PLUGIN_VERSION"
 # In the shared root the plugin's own dependencies (e.g. stubs) are what a head with other constraints
 # changes. Both sides get the newest versions they allow, so base is solved anew together with such a head,
 # and again on another day: next to a fresh head an old base would show every release since then.
@@ -264,6 +265,8 @@ if [[ ! -f "$INSTALL/vendor/bin/psalm" || ! -f "$SIG_FILE" || "$(cat "$SIG_FILE"
     composer config --no-interaction policy.advisories.block false 2>/dev/null || true
     # Nor may a cooldown: the pinned Psalm can be younger than it.
     composer config --no-interaction policy.cooldown.block false 2>/dev/null || true
+    # The head reuses this autoloader, and an authoritative class map does not find a class that only the head has.
+    composer config --no-interaction classmap-authoritative false 2>/dev/null || true
     # --minimal-changes keeps every package of the project's composer.lock unless the plugin or the pinned
     # Psalm forces a change. Composer waits up to 300 s for a stalled download and then retries it, so one
     # hung GitHub zipball can take a whole job: cap each attempt; the second reuses what the first cached.

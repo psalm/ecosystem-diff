@@ -35,7 +35,9 @@ PHP
 }
 throw='throw new \RuntimeException("boom");'
 plugin base int
-plugin head string
+# The head also adds a class, which the autoloader that Composer dumped for the base has to find.
+plugin head string 'new Added();'
+echo '<?php namespace Acme; final class Added {}' > head/Added.php
 plugin broken int "$throw"
 plugin newer int '' '^1.0 || ^2.0'
 plugin conflict int
@@ -52,11 +54,12 @@ commit() { # <dir> <message>
 mkdir -p project/src project/lib project/vendor suite
 echo '<?php throw new Exception("the vendor/ of the project was used");' > project/vendor/autoload.php
 echo '<?php function g(): int { return acme(); }' > project/lib/g.php
-# As real projects do: a pinned PHP, a cooldown for fresh releases and an autoloader that prints.
+# As real projects do: a pinned PHP, a cooldown for fresh releases, an authoritative class map and an autoloader that
+# prints.
 echo '<?php echo "the autoloader speaks", PHP_EOL;' > project/noisy.php
 cat > project/composer.json <<'JSON'
 {"name": "acme/project", "require": {"php": "~8.4.0", "psr/link": "^1.0"}, "autoload": {"files": ["noisy.php"]},
- "config": {"policy": {"cooldown": {"period": "1000 weeks"}}}}
+ "config": {"classmap-authoritative": true, "policy": {"cooldown": {"period": "1000 weeks"}}}}
 JSON
 # The messages about path() have the path of the project, so they differ when the two sides do not share it.
 echo '<?php function f(): int { return acme(); } function path(): int { return __DIR__; }' > project/src/f.php
