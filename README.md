@@ -92,6 +92,12 @@ It needs git, PHP, Composer and [yq](https://github.com/mikefarah/yq) 4, and mea
 
 `SUITE=<directory>` uses another `apps.yml` and `psalm.xml`. Such a list can have private projects, so its report has file paths, messages and crash causes only with `--details`.
 
+A pull request has one comment for all runs:
+
+- A push cancels the automatic run of the older commit. A new `/ecosystem-diff` comment cancels the older requested run. An automatic and a requested run do not cancel each other.
+- For the same commit, the report of an automatic run does not replace the report of a requested run. It is in the job summary then. A requested run always replaces the report of an automatic run.
+- After a push, the first report for the new commit replaces the comment, whoever started the run.
+
 ## Read the result
 
 - ❌ the head has no result and the base has one: the pull request breaks this project, or the head ran out of time. 💥 the two sides cannot be compared.

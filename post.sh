@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 #
 # Post the report in the directory $1 as the sticky comment of its pull request. The directory has the files
-# pr_number, head_sha and report.md. Environment: GH_TOKEN, HEAD_SHA (the commit of the run), RUN_URL.
+# pr_number, head_sha and report.md. Environment: GH_TOKEN, HEAD_SHA (the commit of the run), RUN_URL, RUN_KIND
+# (`automatic` or `requested`).
+#
+# Line 2 of a comment tells which kind of run wrote it, and for which commit. The report of an automatic run does not
+# replace a requested one of the same commit. Comments of older versions have no such line and are replaced.
 
 set -euo pipefail
 
 MARKER='<!-- psalm-ecosystem-diff -->'
+top="$MARKER
+<!-- $RUN_KIND $HEAD_SHA -->"
 # GitHub's limit is 65536 characters.
 MAX_BYTES=65000
 ZWSP=$(printf '\342\200\213')
@@ -30,24 +36,27 @@ newest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq .head.sha) || skip
     || skip "this is the report of $HEAD_SHA, and the pull request is at $newest now."
 
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments?per_page=100" --jq '
-    .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("'"$MARKER"'"))) | .id' | sed -n 1p)
+    .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("'"$MARKER"'")))
+    | "\(.id) \(.body | split("\n")[1] // "" | rtrimstr("\r"))"' | sed -n 1p)
+[[ $RUN_KIND != automatic || ${existing#* } != "<!-- requested $HEAD_SHA -->" ]] \
+    || skip 'the comment has the report of a requested run for the same commit.'
 
 # GitHub decodes an entity before it looks for a mention. The order matters: a dropped byte can complete an entity.
 # iconv may fail although it printed the rest.
 comment=$(mktemp)
 {
-    echo "$MARKER"
+    echo "$top"
     head -c 200000 "$1/report.md" | { iconv -f UTF-8 -t UTF-8 -c || true; } \
         | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
         | sed -E "s/@|&#0*64;|&#[xX]0*40;|&commat;/@${ZWSP}/g"
 } > "$comment"
 if (($(wc -c < "$comment") > MAX_BYTES)); then
     printf '%s\nThe ecosystem diff report for `%s` is too large for a comment, see the [workflow run](%s).\n' \
-        "$MARKER" "${HEAD_SHA:0:12}" "$RUN_URL" > "$comment"
+        "$top" "${HEAD_SHA:0:12}" "$RUN_URL" > "$comment"
 fi
 
 if [[ -n $existing ]]; then
-    gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F body=@"$comment" --silent
+    gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${existing%% *}" -F body=@"$comment" --silent
 else
     gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$number/comments" -F body=@"$comment" --silent
 fi

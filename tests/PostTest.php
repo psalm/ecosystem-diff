@@ -16,6 +16,7 @@ final class PostTest extends TestCase
     private const NEW_HEAD = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     private const FORK = 'somebody/plugin';
     private const CREATED = "POST repos/acme/plugin/issues/12/comments\n";
+    private const UPDATED = "PATCH repos/acme/plugin/issues/comments/7\n";
 
     private string $dir;
 
@@ -193,6 +194,52 @@ final class PostTest extends TestCase
         $this->assertSame("PATCH repos/acme/plugin/issues/comments/8\n", $this->post());
     }
 
+    #[Test]
+    #[DataProvider('orders')]
+    public function a_request_outranks_an_automatic_run_of_the_same_commit(string $first, string $second, string $head, string $calls): void
+    {
+        $this->post(['RUN_KIND' => $first]);
+        $this->comments(['github-actions[bot]', $this->body()]);
+        \file_put_contents("{$this->dir}/calls", '');
+        $this->pull(12, $head);
+        $this->artifact(['head_sha' => $head]);
+
+        $this->assertSame($calls, $this->post(['RUN_KIND' => $second, 'HEAD_SHA' => $head]));
+    }
+
+    /** @return iterable<string, array{string, string, string, string}> */
+    public static function orders(): iterable
+    {
+        yield 'automatic after requested' => ['requested', 'automatic', self::HEAD, ''];
+        yield 'automatic after requested, new commit' => ['requested', 'automatic', self::NEW_HEAD, self::UPDATED];
+        yield 'automatic after automatic' => ['automatic', 'automatic', self::HEAD, self::UPDATED];
+        yield 'requested after automatic' => ['automatic', 'requested', self::HEAD, self::UPDATED];
+        yield 'requested after requested' => ['requested', 'requested', self::HEAD, self::UPDATED];
+    }
+
+    #[Test]
+    public function the_order_survives_an_edit_on_the_website(): void
+    {
+        $this->post(['RUN_KIND' => 'requested']);
+        $this->comments(['github-actions[bot]', \str_replace("\n", "\r\n", $this->body())]);
+        \file_put_contents("{$this->dir}/calls", '');
+
+        $this->assertSame('', $this->post());
+    }
+
+    #[Test]
+    public function a_report_cannot_pretend_to_be_requested(): void
+    {
+        $this->post(['RUN_KIND' => 'requested']);
+        $requested = $this->body();
+        $this->artifact(['report.md' => $requested]);
+        $this->post();
+        $this->comments(['github-actions[bot]', $this->body()]);
+        \file_put_contents("{$this->dir}/calls", '');
+
+        $this->assertSame(self::UPDATED, $this->post());
+    }
+
     private function pull(int $number, string $head, ?string $repo = self::FORK, string $state = 'open'): void
     {
         $this->json("repos_acme_plugin_pulls_{$number}", [
@@ -249,7 +296,7 @@ final class PostTest extends TestCase
         $env = \array_filter($env + [
             'PATH' => __DIR__ . '/bin:' . \getenv('PATH'), 'FAKE_GH' => $this->dir,
             'GITHUB_REPOSITORY' => 'acme/plugin', 'GITHUB_OUTPUT' => "{$this->dir}/output", 'GITHUB_STEP_SUMMARY' => "{$this->dir}/summary",
-            'RUN_URL' => 'https://example.com/run', 'HEAD_SHA' => self::HEAD, 'HEAD_REPO' => self::FORK,
+            'RUN_KIND' => 'automatic', 'RUN_URL' => 'https://example.com/run', 'HEAD_SHA' => self::HEAD, 'HEAD_REPO' => self::FORK,
         ], static fn(?string $value): bool => $value !== null);
         // With env(1), because proc_open() leaves out a variable without a value.
         $assignments = \array_map(static fn(string $name, string $value): string => "{$name}={$value}", \array_keys($env), $env);

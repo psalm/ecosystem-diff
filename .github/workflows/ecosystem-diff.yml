@@ -29,10 +29,12 @@ on:
         description: What follows /ecosystem-diff, for a manual run
         type: string
 
-# A push, an authorised run comment and a manual run share the key of the PR, so a new one replaces the old run.
+# A push replaces the older automatic run of the PR, and an authorised comment or a manual run the older requested one.
+# A request does not cancel the automatic run, which would leave cancelled checks on the PR.
 concurrency:
   group: >-
-    ecosystem-diff-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}-${{ (
+    ecosystem-diff-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}-${{
+    github.event_name == 'pull_request' && 'automatic' || (
     github.event_name != 'issue_comment'
     || (github.event.comment.body == '/ecosystem-diff'
     || startsWith(github.event.comment.body, '/ecosystem-diff ')
@@ -40,7 +42,7 @@ concurrency:
     || startsWith(github.event.comment.body, format('/ecosystem-diff{0}', fromJSON('"\r"'))))
     && !startsWith(github.event.comment.body, '/ecosystem-diff help')
     && contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.comment.author_association)
-    ) && 'run' || github.run_id }}
+    ) && 'requested' || github.run_id }}
   cancel-in-progress: true
 
 permissions: {}
@@ -264,6 +266,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # the sticky comment
+    # Reports of one commit are posted one after the other. Otherwise two of them could both find no comment,
+    # or an automatic one could overwrite a requested one that it did not see.
+    concurrency:
+      group: ecosystem-diff-comment-${{ needs.prepare.outputs.head_sha }}
+      cancel-in-progress: false
     env:
       HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -323,6 +330,7 @@ jobs:
           || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_KIND: ${{ github.event_name == 'pull_request' && 'automatic' || 'requested' }}
         run: bash tool/post.sh post
 
       # Runs even if the report failed, so that the comment never stays on :eyes:. Cosmetic, never abort.
