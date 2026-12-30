@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#
+# Post the report in the directory $1 as the sticky comment of its pull request. The directory has the files
+# pr_number, head_sha and report.md. Environment: GH_TOKEN, HEAD_SHA (the commit of the run), RUN_URL.
+
+set -euo pipefail
+
+MARKER='<!-- psalm-ecosystem-diff -->'
+# GitHub's limit is 65536 characters.
+MAX_BYTES=65000
+ZWSP=$(printf '\342\200\213')
+
+skip() {
+    echo "::notice title=Ecosystem diff::Not posted as a comment: $1"
+    printf '\nNot posted as a comment: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+}
+
+for file in pr_number head_sha report.md; do
+    # A link to /proc/self/environ would publish the token.
+    [[ -f $1/$file && -s $1/$file && ! -L $1/$file ]] || skip "the run left no $file."
+done
+# `$(...)` would silently drop a NUL byte.
+number=$(head -c 20 "$1/pr_number" | tr '\0' x)
+[[ $number =~ ^[1-9][0-9]{0,8}$ ]] || skip 'pr_number is not a number.'
+[[ $(head -c 50 "$1/head_sha" | tr '\0' x) == "$HEAD_SHA" ]] || skip 'head_sha is not the commit of the run.'
+
+newest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq .head.sha) || skip "cannot read pull request $number."
+[[ $newest == "$HEAD_SHA" ]] \
+    || skip "this is the report of $HEAD_SHA, and the pull request is at $newest now."
+
+existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments?per_page=100" --jq '
+    .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("'"$MARKER"'"))) | .id' | sed -n 1p)
+
+# GitHub decodes an entity before it looks for a mention. The order matters: a dropped byte can complete an entity.
+# iconv may fail although it printed the rest.
+comment=$(mktemp)
+{
+    echo "$MARKER"
+    head -c 200000 "$1/report.md" | { iconv -f UTF-8 -t UTF-8 -c || true; } \
+        | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
+        | sed -E "s/@|&#0*64;|&#[xX]0*40;|&commat;/@${ZWSP}/g"
+} > "$comment"
+if (($(wc -c < "$comment") > MAX_BYTES)); then
+    printf '%s\nThe ecosystem diff report for `%s` is too large for a comment, see the [workflow run](%s).\n' \
+        "$MARKER" "${HEAD_SHA:0:12}" "$RUN_URL" > "$comment"
+fi
+
+if [[ -n $existing ]]; then
+    gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F body=@"$comment" --silent
+else
+    gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$number/comments" -F body=@"$comment" --silent
+fi
+echo posted=true >> "$GITHUB_OUTPUT"

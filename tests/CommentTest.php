@@ -7,7 +7,7 @@ namespace Psalm\EcosystemDiff\Tests;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
-/** Pins what `comment.sh` posts when a report fills the space that report.php gives it. */
+/** Pins that a report which fills the space that report.php gives it still fits into a comment. */
 final class CommentTest extends TestCase
 {
     private string $dir;
@@ -26,37 +26,29 @@ final class CommentTest extends TestCase
     }
 
     #[Test]
-    public function a_report_that_was_cut_to_fit_is_posted(): void
+    public function a_report_that_was_cut_leaves_room_for_the_lines_of_post_sh(): void
     {
-        $this->results('x');
+        $this->results();
 
-        [$comment, $summary] = $this->comment();
+        $report = $this->report();
 
-        $this->assertStringContainsString('detail block(s) omitted for size.', $comment);
-        $this->assertGreaterThan(60_000, \strlen($comment));
-        $this->assertLessThanOrEqual(65_000, \strlen($comment));
-        $this->assertSame($comment, $summary);
+        $this->assertStringContainsString('detail block(s) omitted for size.', $report);
+        $this->assertStringContainsString('Informational only', $report);
+        $this->assertGreaterThan(60_000, \strlen($report));
+        $this->assertLessThanOrEqual(64_500, \strlen($report));
     }
 
     #[Test]
-    public function a_report_over_the_limit_of_a_comment_is_in_the_summary(): void
+    public function without_results_the_report_is_a_link(): void
     {
-        // The zero width space makes four bytes of each `@`, after report.php counted them.
-        $this->results(\str_repeat('@', 200));
-
-        [$comment, $summary] = $this->comment();
-
-        $this->assertStringContainsString('too large for a comment and is in the job summary, see the [workflow run]', $comment);
-        $this->assertLessThan(500, \strlen($comment));
-        $this->assertGreaterThan(65_000, \strlen($summary));
-        $this->assertStringContainsString('| App | Wall (s) |', $summary);
+        $this->assertSame("Ecosystem diff report unavailable for `bbbbbbbbbbbb`, see the [workflow run](https://example.com/run).\n", $this->report());
     }
 
     /** 20 projects whose head adds 60 issues, then 40 with one, whose short blocks fill the last bytes. */
-    private function results(string $message): void
+    private function results(): void
     {
         $issues = \array_map(
-            static fn(int $n): array => ['type' => "SomeLongIssueTypeName{$n}", 'file_name' => 'src/f.php', 'line_from' => $n, 'message' => $message],
+            static fn(int $n): array => ['type' => "SomeLongIssueTypeName{$n}", 'file_name' => 'src/f.php', 'line_from' => $n, 'message' => 'x'],
             \range(1, 60),
         );
         foreach (\range(1, 60) as $n) {
@@ -66,12 +58,11 @@ final class CommentTest extends TestCase
         }
     }
 
-    /** @return array{string, string} the comment and the job summary */
-    private function comment(): array
+    private function report(): string
     {
         $process = \proc_open(
-            ['bash', \dirname(__DIR__) . '/comment.sh', 'summary.md'],
-            [1 => ['file', "{$this->dir}/comment.md", 'w'], 2 => ['file', "{$this->dir}/stderr", 'w']],
+            ['bash', \dirname(__DIR__) . '/comment.sh'],
+            [1 => ['file', "{$this->dir}/report.md", 'w'], 2 => ['file', "{$this->dir}/stderr", 'w']],
             $pipes,
             $this->dir,
             [
@@ -83,6 +74,6 @@ final class CommentTest extends TestCase
         $this->assertIsResource($process);
         $this->assertSame(0, \proc_close($process), (string) \file_get_contents("{$this->dir}/stderr"));
 
-        return [(string) \file_get_contents("{$this->dir}/comment.md"), (string) \file_get_contents("{$this->dir}/summary.md")];
+        return (string) \file_get_contents("{$this->dir}/report.md");
     }
 }

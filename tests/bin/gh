@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#
+# The `gh api` that post.sh sees in PostTest.php. It answers from $FAKE_GH/<path with _ for />.json with the real
+# --jq filter, and keeps what is written: the call in $FAKE_GH/calls, the text in $FAKE_GH/body.
+
+set -euo pipefail
+
+[[ $1 == api ]] && shift
+method=POST path='' filter=. body=''
+while (($#)); do
+    case $1 in
+        --jq) filter=$2 && shift ;;
+        -X) method=$2 && shift ;;
+        -F) body=${2#body=@} && shift ;;
+        --paginate | --silent) ;;
+        *) path=${1%%\?*} ;;
+    esac
+    shift
+done
+if [[ -n $body ]]; then
+    cp "$body" "$FAKE_GH/body"
+    echo "$method $path" >> "$FAKE_GH/calls"
+elif [[ -f $FAKE_GH/${path//\//_}.json ]]; then
+    jq -r "$filter" "$FAKE_GH/${path//\//_}.json"
+else
+    echo 'gh: Not Found (HTTP 404)' >&2
+    exit 1
+fi
