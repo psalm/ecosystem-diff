@@ -266,7 +266,9 @@ if [[ ! -f "$INSTALL/vendor/bin/psalm" || ! -f "$SIG_FILE" || "$(cat "$SIG_FILE"
     # Nor may a cooldown: the pinned Psalm can be younger than it.
     composer config --no-interaction policy.cooldown.block false 2>/dev/null || true
     # The head reuses this autoloader, and an authoritative class map does not find a class that only the head has.
+    # Without such a map Composer refuses the strict mode.
     composer config --no-interaction classmap-authoritative false 2>/dev/null || true
+    composer config --no-interaction strict-psr-autoloader false 2>/dev/null || true
     # --minimal-changes keeps every package of the project's composer.lock unless the plugin or the pinned
     # Psalm forces a change. Composer waits up to 300 s for a stalled download and then retries it, so one
     # hung GitHub zipball can take a whole job: cap each attempt; the second reuses what the first cached.

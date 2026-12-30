@@ -59,7 +59,7 @@ echo '<?php function g(): int { return acme(); }' > project/lib/g.php
 echo '<?php echo "the autoloader speaks", PHP_EOL;' > project/noisy.php
 cat > project/composer.json <<'JSON'
 {"name": "acme/project", "require": {"php": "~8.4.0", "psr/link": "^1.0"}, "autoload": {"files": ["noisy.php"]},
- "config": {"classmap-authoritative": true, "policy": {"cooldown": {"period": "1000 weeks"}}}}
+ "config": {"classmap-authoritative": true, "strict-psr-autoloader": true, "policy": {"cooldown": {"period": "1000 weeks"}}}}
 JSON
 # The messages about path() have the path of the project, so they differ when the two sides do not share it.
 echo '<?php function f(): int { return acme(); } function path(): int { return __DIR__; }' > project/src/f.php
