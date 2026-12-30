@@ -52,13 +52,18 @@ commit() { # <dir> <message>
 mkdir -p project/src project/lib project/vendor suite
 echo '<?php throw new Exception("the vendor/ of the project was used");' > project/vendor/autoload.php
 echo '<?php function g(): int { return acme(); }' > project/lib/g.php
-echo '{"name": "acme/project", "require": {"psr/link": "^1.0"}}' > project/composer.json
+# As real projects do: a pinned PHP, a cooldown for fresh releases and an autoloader that prints.
+echo '<?php echo "the autoloader speaks", PHP_EOL;' > project/noisy.php
+cat > project/composer.json <<'JSON'
+{"name": "acme/project", "require": {"php": "~8.4.0", "psr/link": "^1.0"}, "autoload": {"files": ["noisy.php"]},
+ "config": {"policy": {"cooldown": {"period": "1000 weeks"}}}}
+JSON
 # The messages about path() have the path of the project, so they differ when the two sides do not share it.
 echo '<?php function f(): int { return acme(); } function path(): int { return __DIR__; }' > project/src/f.php
 # This one even defines the class of the plugin itself.
 cp -R project impostor
 cp base/Plugin.php impostor/src/Plugin.php
-echo '{"name": "acme/impostor", "autoload": {"files": ["src/Plugin.php"]}}' > impostor/composer.json
+echo '{"name": "acme/impostor", "autoload": {"files": ["noisy.php", "src/Plugin.php"]}}' > impostor/composer.json
 for repo in project impostor; do
     git -C "$repo" init -q
     commit "$repo" project
@@ -175,6 +180,8 @@ SUITE="$T/suite" run_local 0 '✅ shared-vendor: issues +2 −0' string
 ! grep -q 'src/f.php' report.md || fail 'the report of another list has file paths'
 SUITE="$T/suite" run_local 0 '**Added** (2)' --details string
 run_local 0 '✅ own-vendor: issues +2 −0' --apps own-vendor main vs string
+! grep -q 'the autoloader speaks' report.md || fail 'the report has the output of the autoloader'
+grep -q 'the autoloader speaks' log || fail 'the autoloader printed nothing'
 run_local 0 '## ✅ Types: unchanged' --self-check main
 run_local 0 '## ✅ Types: unchanged' --self-check main
 ! grep -q 'cached, skipping' log || fail 'the second self-check reused a result'
