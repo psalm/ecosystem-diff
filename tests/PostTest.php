@@ -156,10 +156,20 @@ final class PostTest extends TestCase
     #[DataProvider('mentions')]
     public function a_mention_does_not_work(string $mention): void
     {
-        $this->artifact(['report.md' => "before {$mention} after\n"]);
+        $this->artifact(['report.md' => "<div>before {$mention} after</div>\n"]);
 
         $this->assertSame(self::CREATED, $this->post());
-        $this->assertStringContainsString("before @\u{200B}octocat after", $this->body());
+        $this->assertMatchesRegularExpression('~before .*octocat after~', $this->body());
+        $this->assertDoesNotMatchRegularExpression('~@(?!\x{200B})|&#(?!91;)|&commat;~u', $this->body());
+    }
+
+    #[Test]
+    public function the_references_that_the_report_itself_writes_stay(): void
+    {
+        $this->artifact(['report.md' => "&lt;a&#91;b&#96;c&#42;d\x01&#091;\n"]);
+
+        $this->assertSame(self::CREATED, $this->post());
+        $this->assertStringContainsString("&lt;a&#91;b&#96;c&#42;d&\u{200B}#\u{200B}091;", $this->body());
     }
 
     /** GitHub decodes an entity before it looks for a mention. @return iterable<string, array{string}> */
@@ -170,6 +180,10 @@ final class PostTest extends TestCase
         yield 'decimal entity with zeros' => ['&#0000064;octocat'];
         yield 'hexadecimal entity' => ['&#x40;octocat'];
         yield 'hexadecimal entity with zeros' => ['&#X0040;octocat'];
+        yield 'decimal entity without a semicolon' => ['&#64octocat'];
+        yield 'hexadecimal entity without a semicolon' => ['&#x40octocat'];
+        yield 'entity that overflows to an at sign' => ['&#4294967360;octocat'];
+        yield 'entity behind one of the report' => ['&#91;&#64;octocat'];
         yield 'named entity' => ['&commat;octocat'];
         yield 'entity around an invalid byte' => ["&\xFF#64;octocat"];
         yield 'entity around a control character' => ["&\0#6\x014;octocat"];
@@ -178,11 +192,12 @@ final class PostTest extends TestCase
     #[Test]
     public function invalid_utf8_and_control_characters_are_dropped(): void
     {
-        $this->artifact(['report.md' => "a\xFFb\xC3\x28c\xED\xA0\x80d\0e\x1Bf\tg — ❌\nlast line\xE2\x82"]);
+        $this->artifact(['report.md' => "a\xFFb\xC3\x28c\xED\xA0\x80\xF4\x90\x80\x80\xFC\x84\x80\x80\x80\x80d\0e\x1Bf\tg — ❌\nlast line\xE2\x82"]);
 
         $this->assertSame(self::CREATED, $this->post());
         $this->assertTrue(\mb_check_encoding($this->body(), 'UTF-8'));
-        $this->assertStringContainsString("ab(cdef\tg — ❌\nlast line", $this->body());
+        // The iconv of macOS prints a question mark for some of them.
+        $this->assertMatchesRegularExpression("~\nab\\(c\\?*def\tg — ❌\nlast line~u", $this->body());
     }
 
     #[Test]

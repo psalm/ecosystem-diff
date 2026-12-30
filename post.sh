@@ -18,6 +18,7 @@ top="$MARKER
 # GitHub's limit is 65536 characters.
 MAX_BYTES=65000
 ZWSP=$(printf '\342\200\213')
+SOH=$(printf '\001')
 
 skip() {
     echo "::notice title=Ecosystem diff::Not posted as a comment: $1"
@@ -42,14 +43,16 @@ existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments?p
 [[ $RUN_KIND != automatic || ${existing#* } != "<!-- requested $HEAD_SHA -->" ]] \
     || skip 'the comment has the report of a requested run for the same commit.'
 
-# GitHub decodes an entity before it looks for a mention. The order matters: a dropped byte can complete an entity.
+# GitHub decodes an entity before it looks for a mention, in HTML also `&#64` without a semicolon and 2^32 + 64. So no
+# numeric one is left, except the three that report.php writes. The order matters: a dropped byte can complete an
+# entity, and \x01 is free once the control characters are gone. UTF-16, because iconv accepts UTF-8 over U+10FFFF.
 # iconv may fail although it printed the rest.
 comment=$(mktemp)
 {
     echo "$top"
-    head -c 200000 "$1/report.md" | { iconv -f UTF-8 -t UTF-8 -c || true; } \
+    head -c 200000 "$1/report.md" | { iconv -f UTF-8 -t UTF-16LE -c | iconv -f UTF-16LE -t UTF-8 -c || true; } \
         | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
-        | sed -E "s/@|&#0*64;|&#[xX]0*40;|&commat;/@${ZWSP}/g"
+        | sed -E "s/@|&commat;/@${ZWSP}/g; s/&#(91|96|42);/${SOH}\1;/g; s/&#/\&${ZWSP}#${ZWSP}/g; s/${SOH}/\&#/g"
 } > "$comment"
 if (($(wc -c < "$comment") > MAX_BYTES)); then
     printf '%s\nThe ecosystem diff report for `%s` is too large for a comment, see the [workflow run](%s).\n' \
