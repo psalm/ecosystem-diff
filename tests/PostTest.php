@@ -51,6 +51,9 @@ final class PostTest extends TestCase
     public function an_artifact_that_does_not_fit_the_run_is_not_posted(array $artifact): void
     {
         $this->pull(13, self::NEW_HEAD);
+        // Both have a list of comments, so that the case ends at the pull request and not before.
+        $this->json('repos_acme_plugin_issues_13_comments', []);
+        $this->json('repos_acme_plugin_issues_14_comments', []);
         $this->artifact($artifact);
 
         $this->assertNotPosted();
@@ -60,7 +63,8 @@ final class PostTest extends TestCase
     public static function unprovenArtifacts(): iterable
     {
         yield 'number of another pull request' => [['pr_number' => '13']];
-        yield 'number of no pull request' => [['pr_number' => '404']];
+        yield 'number of an issue' => [['pr_number' => '14']];
+        yield 'number of nothing' => [['pr_number' => '404']];
         yield 'empty number' => [['pr_number' => '']];
         yield 'no number' => [['pr_number' => null]];
         yield 'head of another commit' => [['head_sha' => self::NEW_HEAD]];
