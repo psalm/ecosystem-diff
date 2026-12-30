@@ -6,6 +6,7 @@ name: Ecosystem diff
 #   prepare  who may start a run, which projects, which commits          write token, no PR code
 #   delta    one job per project: Psalm with the base and with the head  RUNS PR CODE, contents: read, read-only cache
 #   report   compares the results and posts one sticky comment           write token, no PR code
+#            (a fork or Dependabot has no write token: comment.yml posts for them, in a run of its own)
 #
 # Events: `pull_request` (automatic, the `default` group), `issue_comment` (/ecosystem-diff), a manual run.
 #
@@ -14,9 +15,9 @@ name: Ecosystem diff
 #   * apps.yml and psalm.xml come from the default branch (from its own ref for a manual run), never from the PR.
 #     The tool comes from the commit the calling workflow pins. For a comment that is the workflow of the default
 #     branch. For `pull_request` GitHub takes it from the PR, so a PR can change its own automatic run. From a fork
-#     that run has a read-only token and no secret, and its report is a job summary, not a comment.
+#     that run has a read-only token and no secret. Its report is an artifact, which comment.yml does not trust.
 #   * Only `delta` runs PR code. It has no secret, no write scope and no git credentials, and cannot save a cache.
-#   * What `delta` writes is untrusted data. It reaches the comment only as a file body (comment.sh).
+#   * What `delta` writes is untrusted data. It reaches the comment only as a file body (post.sh).
 #   * The comment that starts a run reaches code only through env; select.php lets only declared values through.
 
 on:
@@ -29,10 +30,12 @@ on:
         description: What follows /ecosystem-diff, for a manual run
         type: string
 
-# A push, an authorised run comment and a manual run share the key of the PR, so a new one replaces the old run.
+# A push replaces the older automatic run of the PR, and an authorised comment or a manual run the older requested one.
+# A request does not cancel the automatic run, which would leave cancelled checks on the PR.
 concurrency:
   group: >-
-    ecosystem-diff-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}-${{ (
+    ecosystem-diff-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}-${{
+    github.event_name == 'pull_request' && 'automatic' || (
     github.event_name != 'issue_comment'
     || (github.event.comment.body == '/ecosystem-diff'
     || startsWith(github.event.comment.body, '/ecosystem-diff ')
@@ -40,7 +43,7 @@ concurrency:
     || startsWith(github.event.comment.body, format('/ecosystem-diff{0}', fromJSON('"\r"'))))
     && !startsWith(github.event.comment.body, '/ecosystem-diff help')
     && contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.comment.author_association)
-    ) && 'run' || github.run_id }}
+    ) && 'requested' || github.run_id }}
   cancel-in-progress: true
 
 permissions: {}
@@ -264,6 +267,19 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # the sticky comment
+    # Reports of one commit are posted one after the other, also by comment.yml. Otherwise two of them could both find
+    # no comment, or an automatic one could overwrite a requested one that it did not see. Only one job can wait: a
+    # third one at the same time cancels it, and its report is only in the job summary or not built at all.
+    concurrency:
+      group: ecosystem-diff-comment-${{ needs.prepare.outputs.head_sha }}
+      cancel-in-progress: false
+    env:
+      # The token of a fork PR cannot write, and by default neither can that of Dependabot.
+      CAN_POST: >-
+        ${{ github.event_name != 'pull_request'
+        || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+      HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -300,44 +316,34 @@ jobs:
           BASE_LABEL: ${{ needs.prepare.outputs.base_label }}
           HEAD_LABEL: ${{ needs.prepare.outputs.head_label }}
           BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           APPS: ${{ needs.prepare.outputs.apps_csv }}
           SELECTION: ${{ needs.prepare.outputs.label }}
           FLAGS: ${{ needs.prepare.outputs.flags }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
         run: |
-          mkdir -p out && find out ! -type f ! -type d -delete
-          bash tool/comment.sh "$GITHUB_STEP_SUMMARY" > comment.md
+          mkdir -p out post && find out ! -type f ! -type d -delete
+          bash tool/comment.sh > post/report.md
+          cat post/report.md >> "$GITHUB_STEP_SUMMARY"
+          printf '%s' "$PR_NUMBER" > post/pr_number
+          printf '%s' "$HEAD_SHA" > post/head_sha
 
-      # The token of a fork PR cannot write, and by default neither can that of Dependabot. Their report is the job
-      # summary above, and `/ecosystem-diff` by a maintainer posts one as a comment.
       - name: Post the sticky comment
         id: post
-        if: >-
-          github.event_name != 'pull_request'
-          || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        if: env.CAN_POST == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
-          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-        run: |
-          # The report of an older commit would replace a newer one, or be read as the result of the last push.
-          NEWEST=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
-          if [ "$NEWEST" != "$HEAD_SHA" ]; then
-            NOTE="Not posted as a comment: this is the report of $HEAD_SHA, and the pull request is at $NEWEST now."
-            echo "::notice::$NOTE"
-            printf '\n%s\n' "$NOTE" >> "$GITHUB_STEP_SUMMARY"
-            echo stale=true >> "$GITHUB_OUTPUT"
-            exit
-          fi
-          EXISTING=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- psalm-ecosystem-diff -->"))) | .id' \
-            | sed -n 1p)
-          if [ -n "$EXISTING" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$EXISTING" -X PATCH -F body=@comment.md --silent
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@comment.md --silent
-          fi
+          OWN_RUN: true
+          RUN_KIND: ${{ github.event_name == 'pull_request' && 'automatic' || 'requested' }}
+        run: bash tool/post.sh post
+
+      - name: Upload the report for comment.yml
+        if: env.CAN_POST != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pr-comment-${{ github.run_attempt }}
+          path: post/
+          if-no-files-found: error
+          retention-days: 14
 
       # Runs even if the report failed, so that the comment never stays on :eyes:. Cosmetic, never abort.
       - name: React to the comment (done)
@@ -345,7 +351,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_ID: ${{ github.event.comment.id }}
-          DONE: ${{ steps.post.outcome == 'success' && steps.post.outputs.stale != 'true' && 'rocket' || 'confused' }}
+          DONE: ${{ steps.post.outputs.posted == 'true' && 'rocket' || 'confused' }}
         run: |
           reactions="repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions"
           gh api "$reactions" -f content="$DONE" --silent || echo "$DONE reaction failed (non-fatal)"

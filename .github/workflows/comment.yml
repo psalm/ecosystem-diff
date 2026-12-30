@@ -1,0 +1,69 @@
+name: Ecosystem diff comment
+
+# Called by .github/workflows/ecosystem-diff-comment.yml of a Psalm plugin, on `workflow_run`. Posts the report of an
+# automatic run that could not do it itself, because GitHub gives a fork and Dependabot a read-only token. All other
+# runs post their own report, and this workflow skips them.
+#
+# It has a write token, so it never checks out or runs code of a pull request, and the report is untrusted: a fork can
+# change the workflow of its own run and upload anything. post.sh proves which pull request the run belongs to.
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  comment:
+    name: Comment
+    # Cancelled runs too: one project over its `timeout-minutes` makes the run `cancelled`, and it still has a report.
+    # After a push the report of the cancelled run is not posted, because its commit is no longer the head.
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && (github.event.workflow_run.head_repository.full_name != github.repository
+      || github.event.workflow_run.actor.login == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the artifact of the other run
+      pull-requests: write # the sticky comment
+    # The same group as the job `report` in ecosystem-diff.yml. A commit SHA, because a fork chooses its other names.
+    concurrency:
+      group: ecosystem-diff-comment-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      # Fails quietly for a run without a report. The attempt is in the name, because a partial re-run keeps the
+      # artifacts of the attempts before it.
+      - name: Download the report
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-comment-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/post
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      # After the download, so that no file of the artifact can take the place of the tool.
+      - name: Checkout the tool (commit the plugin pins)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tool
+          persist-credentials: false
+
+      # After a failed download there can still be files, with a wrong digest.
+      - name: Post the sticky comment
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_KIND: automatic
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: bash tool/post.sh "$RUNNER_TEMP/post"

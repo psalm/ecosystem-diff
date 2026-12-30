@@ -27,7 +27,7 @@ jobs:
           coverage: none
           tools: composer:v2, phpunit:12
       - name: Shell scripts
-        run: shellcheck --exclude=SC2016 ./*.sh tests/e2e.sh
+        run: shellcheck --exclude=SC2016 ./*.sh tests/bin/gh tests/e2e.sh
       - name: Selection and report
         run: phpunit tests
       # A two-file project and a plugin of one stub, no real project.
