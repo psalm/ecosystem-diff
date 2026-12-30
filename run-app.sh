@@ -49,9 +49,10 @@ TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # --- Settings of this app ----------------------------------------------------
 #
 # A field at the top level of apps.yml is the default of every app; the app overrides it.
+# `explode` resolves the aliases of YAML.
 export APP
 setting() {
-    yq -oy -r "[(.apps[] | select(.name == strenv(APP)) | .$1), (.$1)] | map(select(. != null) | tostring) | .[0] // \"\"" "$SUITE/apps.yml"
+    yq -oy -r "explode(.) | [(.apps[] | select(.name == strenv(APP)) | .$1), (.$1)] | map(select(. != null) | tostring) | .[0] // \"\"" "$SUITE/apps.yml"
 }
 REPO=$(setting repo) REF=$(setting ref) DIRS=$(setting 'dirs | select(. != null) | join(" ")')
 BEFORE_INSTALL=$(setting before_install) PLUGIN_VERSION=$(setting plugin_version)
@@ -196,7 +197,7 @@ configure_plugin_repo() {
             // Relax a pinned PHP constraint (e.g. "8.3.*" -> "^8.3") so install
             // does not fail on the runner PHP; analysis runs under the real binary.
             $php = $d["require"]["php"] ?? "";
-            if ($php !== "" && $php[0] !== "^" && $php[0] !== ">") {
+            if ($php !== "" && !in_array($php[0], ["^", "~", ">"], true)) {
                 $parts = trim(str_replace([".*", "*"], "", explode("|", $php)[0]));
                 if ($parts !== "") { $d["require"]["php"] = "^" . $parts; }
             }
@@ -261,6 +262,8 @@ if [[ ! -f "$INSTALL/vendor/bin/psalm" || ! -f "$SIG_FILE" || "$(cat "$SIG_FILE"
     configure_plugin_repo "$INSTALL" "$PLUGIN_BASE" 1
     # The code is analysed, never deployed, so a security advisory must not block the solve.
     composer config --no-interaction policy.advisories.block false 2>/dev/null || true
+    # Nor may a cooldown: the pinned Psalm can be younger than it.
+    composer config --no-interaction policy.cooldown.block false 2>/dev/null || true
     # --minimal-changes keeps every package of the project's composer.lock unless the plugin or the pinned
     # Psalm forces a change. Composer waits up to 300 s for a stalled download and then retries it, so one
     # hung GitHub zipball can take a whole job: cap each attempt; the second reuses what the first cached.
@@ -357,7 +360,8 @@ run_side() {
     t0=$(php -r 'echo microtime(true);') # macOS `date` lacks %N
     # Own TMPDIR per side: both sides share the cwd, so a plugin's temp cache keyed on it would carry
     # the state of base into head.
-    check_plugin "$work/app" "$work/plugin" 2>"$err_txt" && (
+    # What the autoloader of the project prints goes to stderr: stdout is the report of a local run.
+    check_plugin "$work/app" "$work/plugin" >&2 2>"$err_txt" && (
         cd "$work/app"
         env "${NO_AGENT[@]}" TMPDIR="$side_tmp" php "$TOOL/measure.php" "$rss_txt" php \
             "${PSALM[@]}" -c psalm.xml \
