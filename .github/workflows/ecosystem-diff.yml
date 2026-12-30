@@ -268,7 +268,8 @@ jobs:
       contents: read
       pull-requests: write # the sticky comment
     # Reports of one commit are posted one after the other, also by comment.yml. Otherwise two of them could both find
-    # no comment, or an automatic one could overwrite a requested one that it did not see.
+    # no comment, or an automatic one could overwrite a requested one that it did not see. Only one job can wait: a
+    # third one at the same time cancels it, and its report is only in the job summary or not built at all.
     concurrency:
       group: ecosystem-diff-comment-${{ needs.prepare.outputs.head_sha }}
       cancel-in-progress: false

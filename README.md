@@ -40,7 +40,7 @@ jobs:
       pull-requests: write # the comment
 ```
 
-Pin the same commit as in `ecosystem-diff.yml`. GitHub starts such a workflow only from the default branch, so it works after the merge.
+Pin the same commit as in `ecosystem-diff.yml`. GitHub starts such a workflow only from the default branch, so it works after the merge. It also starts, and shows as skipped, after a comment on an issue or a pull request, because the first workflow listens to them.
 
 [zizmor](https://docs.zizmor.sh/audits/#dangerous-triggers) reports every `workflow_run`, because many workflows run code of the pull request there. This one does not, and the comment in the file allows it for this one trigger.
 
@@ -123,6 +123,7 @@ A pull request has one comment for all runs:
 
 - A push cancels the automatic run of the older commit. A new `/ecosystem-diff` comment cancels the older requested run. An automatic and a requested run do not cancel each other.
 - For the same commit, the report of an automatic run does not replace the report of a requested run. It is in the job summary then. A requested run always replaces the report of an automatic run.
+- A requested run that a later comment cancels may still post its partial report, until the later run replaces it.
 - After a push, the first report for the new commit replaces the comment, whoever started the run.
 
 ## Read the result
