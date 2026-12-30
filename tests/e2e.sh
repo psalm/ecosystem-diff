@@ -76,8 +76,8 @@ base_branch: main
 php: "8.4"
 groups: {default: One project, more: The rest}
 apps:
-  - {name: shared-vendor, $app, composer: false, groups: [default]}
-  - {name: own-vendor, $app, groups: [more]}
+  - {name: shared-vendor, $app, composer: false, before_install: &setup 'test -f composer.json', groups: [default]}
+  - {name: own-vendor, $app, before_install: *setup, groups: [more]}
   - {name: other-dirs, $app, composer: false, dirs: [lib, src/f.php], groups: [more]}
   - {name: impostor, repo: file://$T/impostor, ref: $(git -C impostor rev-parse HEAD), groups: [more]}
 YML

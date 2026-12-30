@@ -49,9 +49,10 @@ TOOL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # --- Settings of this app ----------------------------------------------------
 #
 # A field at the top level of apps.yml is the default of every app; the app overrides it.
+# `explode` resolves the aliases of YAML.
 export APP
 setting() {
-    yq -oy -r "[(.apps[] | select(.name == strenv(APP)) | .$1), (.$1)] | map(select(. != null) | tostring) | .[0] // \"\"" "$SUITE/apps.yml"
+    yq -oy -r "explode(.) | [(.apps[] | select(.name == strenv(APP)) | .$1), (.$1)] | map(select(. != null) | tostring) | .[0] // \"\"" "$SUITE/apps.yml"
 }
 REPO=$(setting repo) REF=$(setting ref) DIRS=$(setting 'dirs | select(. != null) | join(" ")')
 BEFORE_INSTALL=$(setting before_install) PLUGIN_VERSION=$(setting plugin_version)
