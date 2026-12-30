@@ -35,17 +35,10 @@ number=$(head -c 20 "$1/pr_number" | tr '\0' x)
 [[ $(head -c 50 "$1/head_sha" | tr '\0' x) == "$HEAD_SHA" ]] || skip 'head_sha is not the commit of the run.'
 
 # A skip, not a failure: a failed run would show up on the default branch, and a fork could cause it.
-pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
-    --jq '"\(.head.sha) \(.state) \(.head.repo.full_name // "deleted")"') || skip "cannot read pull request $number."
-newest=${pull%% *}
-[[ $newest == "$HEAD_SHA" ]] \
-    || skip "this is the report of $HEAD_SHA, and the pull request is at $newest now."
-[[ ${OWN_RUN:-} == true || ${pull#* } == "open $HEAD_REPO" ]] \
-    || skip "pull request $number is closed or belongs to another repository than the run."
-
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments?per_page=100" --jq '
     .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("'"$MARKER"'")))
-    | "\(.id) \(.body | split("\n")[1] // "" | rtrimstr("\r"))"' | sed -n 1p)
+    | "\(.id) \(.body | split("\n")[1] // "" | rtrimstr("\r"))"' | sed -n 1p) \
+    || skip "cannot read the comments of pull request $number."
 [[ $RUN_KIND != automatic || ${existing#* } != "<!-- requested $HEAD_SHA -->" ]] \
     || skip 'the comment has the report of a requested run for the same commit.'
 
@@ -62,6 +55,15 @@ if (($(wc -c < "$comment") > MAX_BYTES)); then
     printf '%s\nThe ecosystem diff report for `%s` is too large for a comment, see the [workflow run](%s).\n' \
         "$top" "${HEAD_SHA:0:12}" "$RUN_URL" > "$comment"
 fi
+
+# Last, because a push can come while the comments are read.
+pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
+    --jq '"\(.head.sha) \(.state) \(.head.repo.full_name // "deleted")"') || skip "cannot read pull request $number."
+newest=${pull%% *}
+[[ $newest == "$HEAD_SHA" ]] \
+    || skip "this is the report of $HEAD_SHA, and the pull request is at $newest now."
+[[ ${OWN_RUN:-} == true || ${pull#* } == "open $HEAD_REPO" ]] \
+    || skip "pull request $number is closed or belongs to another repository than the run."
 
 if [[ -n $existing ]]; then
     gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${existing%% *}" -F body=@"$comment" --silent

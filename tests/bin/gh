@@ -1,27 +1,37 @@
 #!/usr/bin/env bash
 #
 # The `gh api` that post.sh sees in PostTest.php. It answers from $FAKE_GH/<path with _ for />.json with the real
-# --jq filter, and keeps what is written: the call in $FAKE_GH/calls, the text in $FAKE_GH/body.
+# --jq filter, and with --paginate also from <path>.page2.json. It keeps every read in $FAKE_GH/reads, and what is
+# written: the call in $FAKE_GH/calls, the text in $FAKE_GH/body. $FAKE_GH/moved.json is the pull request after the
+# comments were read.
 
 set -euo pipefail
 
 [[ $1 == api ]] && shift
-method=POST path='' filter=. body=''
+method=POST path='' filter=. body='' pages=.json
 while (($#)); do
     case $1 in
         --jq) filter=$2 && shift ;;
         -X) method=$2 && shift ;;
         -F) body=${2#body=@} && shift ;;
-        --paginate | --silent) ;;
+        --paginate) pages='.json .page2.json' ;;
+        --silent) ;;
         *) path=${1%%\?*} ;;
     esac
     shift
 done
+file=$FAKE_GH/${path//\//_}
+[[ -n $body ]] || echo "$path" >> "$FAKE_GH/reads"
 if [[ -n $body ]]; then
     cp "$body" "$FAKE_GH/body"
     echo "$method $path" >> "$FAKE_GH/calls"
-elif [[ -f $FAKE_GH/${path//\//_}.json ]]; then
-    jq -r "$filter" "$FAKE_GH/${path//\//_}.json"
+elif [[ -f $file.json ]]; then
+    for page in $pages; do
+        [[ ! -f $file$page ]] || jq -r "$filter" "$file$page"
+    done
+    if [[ $path == */comments && -f $FAKE_GH/moved.json ]]; then
+        mv "$FAKE_GH/moved.json" "$FAKE_GH/repos_acme_plugin_pulls_12.json"
+    fi
 else
     echo 'gh: Not Found (HTTP 404)' >&2
     exit 1

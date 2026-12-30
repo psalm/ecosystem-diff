@@ -61,15 +61,6 @@ final class PostTest extends TestCase
     {
         yield 'number of another pull request' => [['pr_number' => '13']];
         yield 'number of no pull request' => [['pr_number' => '404']];
-        yield 'number with a path' => [['pr_number' => '12/../13']];
-        yield 'number with a query' => [['pr_number' => '12?x=1']];
-        yield 'number with a second line' => [['pr_number' => "12\n13"]];
-        yield 'number with a workflow command' => [['pr_number' => "1\n::error::x"]];
-        yield 'number that a shell would run' => [['pr_number' => '$(id)']];
-        yield 'zero' => [['pr_number' => '0']];
-        yield 'number with a leading zero' => [['pr_number' => '012']];
-        yield 'a very long number' => [['pr_number' => \str_repeat('1', 5000)]];
-        yield 'number with a NUL byte' => [['pr_number' => "12\0"]];
         yield 'empty number' => [['pr_number' => '']];
         yield 'no number' => [['pr_number' => null]];
         yield 'head of another commit' => [['head_sha' => self::NEW_HEAD]];
@@ -79,6 +70,31 @@ final class PostTest extends TestCase
         yield 'no head' => [['head_sha' => null]];
         yield 'no report' => [['report.md' => null]];
         yield 'empty report' => [['report.md' => '']];
+    }
+
+    #[Test]
+    #[DataProvider('malformedNumbers')]
+    public function a_malformed_number_does_not_reach_the_api(string $number): void
+    {
+        $this->pull(0, self::HEAD);
+        $this->artifact(['pr_number' => $number]);
+
+        $this->assertNotPosted();
+        $this->assertFileDoesNotExist("{$this->dir}/reads");
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function malformedNumbers(): iterable
+    {
+        yield 'path' => ['12/../13'];
+        yield 'query' => ['12?x=1'];
+        yield 'second line' => ["12\n13"];
+        yield 'workflow command' => ["1\n::error::x"];
+        yield 'shell code' => ['$(id)'];
+        yield 'zero' => ['0'];
+        yield 'leading zero' => ['012'];
+        yield 'very long' => [\str_repeat('1', 5000)];
+        yield 'NUL byte' => ["12\0"];
     }
 
     #[Test]
@@ -184,6 +200,7 @@ final class PostTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function largeReports(): iterable
     {
+        yield '66 kB' => [\str_repeat("some text\n", 6_600)];
         yield '100 kB' => [\str_repeat("some text\n", 10_000)];
         yield '10 MB in one line' => [\str_repeat('0123456789', 1_000_000)];
         yield 'over the limit only after the mentions are changed' => [\str_repeat('@', 40_000)];
@@ -202,6 +219,26 @@ final class PostTest extends TestCase
         $this->comments(['somebody', self::MARKER], ['github-actions[bot]', self::MARKER . "\nold"], ['github-actions[bot]', self::MARKER]);
         \file_put_contents("{$this->dir}/calls", '');
         $this->assertSame("PATCH repos/acme/plugin/issues/comments/8\n", $this->post());
+    }
+
+    #[Test]
+    public function a_comment_on_the_second_page_is_found(): void
+    {
+        $this->comments(['github-actions[bot]', self::MARKER]);
+        \rename("{$this->dir}/repos_acme_plugin_issues_12_comments.json", "{$this->dir}/repos_acme_plugin_issues_12_comments.page2.json");
+        $this->comments(...\array_fill(0, 100, ['somebody', 'text']));
+
+        $this->assertSame(self::UPDATED, $this->post());
+    }
+
+    #[Test]
+    public function a_push_while_the_comments_are_read_stops_the_report(): void
+    {
+        $this->pull(12, self::NEW_HEAD);
+        \rename("{$this->dir}/repos_acme_plugin_pulls_12.json", "{$this->dir}/moved.json");
+        $this->pull(12, self::HEAD);
+
+        $this->assertNotPosted();
     }
 
     #[Test]
